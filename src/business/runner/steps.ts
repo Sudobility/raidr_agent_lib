@@ -8,6 +8,8 @@
  */
 import type {
   AgentIntent,
+  AgentRouteRequest,
+  AgentRouteResult,
   BestData,
   CandidateSite,
   FormField,
@@ -316,6 +318,69 @@ export async function rankSites(
     if (ranked.length >= MAX_RANKED_SITES) break;
   }
   return ranked;
+}
+
+// =============================================================================
+// route (local mode: server selection via raidr_api /route)
+// =============================================================================
+
+/**
+ * Calls raidr_api's `POST /route` with the user's token and returns the ranked
+ * bundle. Injected so the runner stays React-free and holds no HTTP client;
+ * the app wires it to `RaidrAgentClient.route()` (cloud) or a direct raidr_api
+ * call with the Firebase token (local), exactly as `DirectSiteConnector` calls
+ * a site directly.
+ */
+export type RouteCaller = (
+  request: AgentRouteRequest,
+  token: string
+) => Promise<AgentRouteResult>;
+
+export interface RouteSitesInput {
+  /** The request in the user's own words (from AskScreen). */
+  request: string;
+  /** Optional domain/brand hints parsed from the request. */
+  originHints?: string[];
+  /** The signed-in user's token; raidr_api `/route` is `requireUserOrEntityKey`. */
+  token: string;
+}
+
+/**
+ * `route`: the local-mode replacement for `understandIntent` → `planSites` →
+ * `rankSites`. One server-side call ranks the servers and tools; the bundle is
+ * mapped onto the {@link CandidateSite}[] that {@link prepareSites} consumes
+ * (prepareSites and runSites are unchanged). The per-tool/auth detail of the
+ * bundle is for the app's Sites/Login screens, which read the full
+ * {@link AgentRouteResult}; this step only produces the chosen set.
+ */
+export async function routeSites(
+  route: RouteCaller,
+  input: RouteSitesInput
+): Promise<CandidateSite[]> {
+  const result = await route(
+    {
+      request: input.request,
+      ...(input.originHints?.length ? { originHints: input.originHints } : {}),
+    },
+    input.token
+  );
+  return result.servers.map(server => {
+    const candidate: CandidateSite = {
+      apiHost: server.apiHost,
+      title: server.title,
+      description: server.description,
+      labels: server.labels,
+      // /route does not return the site origins; the catalog fills them by host.
+      siteOrigins: [],
+      toolCount: server.tools.length,
+      authStyle: server.authStyle,
+    };
+    // A short "why", from the top ranked tool (dependencies are plumbing).
+    const top =
+      server.tools.find(t => t.reason === 'ranked') ?? server.tools[0];
+    if (top) candidate.reason = (top.description || top.name).slice(0, 160);
+    return candidate;
+  });
 }
 
 // =============================================================================
