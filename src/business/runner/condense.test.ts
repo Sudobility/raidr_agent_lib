@@ -168,3 +168,32 @@ describe('condenseBody with tuple items', () => {
     expect(text).toContain('$5,900');
   });
 });
+
+describe('server-rendered list inside an html field', () => {
+  // A response like Restaurant Guru's: the whole restaurant list arrives as
+  // markup in one JSON field, not a JSON array. The field must keep up to the
+  // excerpt budget, not a fixed 8 KB, so late items are not thrown away.
+  const restaurants = Array.from(
+    { length: 200 },
+    (_, i) =>
+      `<div class="restaurant_container"><a href="/r/${i}">Golden Dragon ${i}</a>` +
+      ` <span class="rating">4.${i % 10}</span> <span class="cuisine">Chinese, Dim Sum</span>` +
+      ` <p class="desc">A long-standing San Francisco favourite for handmade dumplings,` +
+      ` roast duck and family-style banquet dishes, number ${i} on the list.</p></div>`
+  ).join('\n');
+  const body = { html: `<div class="restaurants-list">${restaurants}</div>` };
+
+  it('keeps far more than the old 8 KB cap, up to the budget', () => {
+    const text = condenseBody(body, 16_000);
+    // Comfortably beyond the previous 8 000-char ceiling.
+    expect(text.length).toBeGreaterThan(12_000);
+    expect(text).toContain('Golden Dragon 0');
+    // A mid-list entry that the 8 KB cap would have dropped is now present
+    // (each entry is ~180 chars of text, so #40+ lay beyond the old ceiling).
+    expect(text).toContain('Golden Dragon 45');
+  });
+
+  it('never exceeds the budget', () => {
+    expect(condenseBody(body, 16_000).length).toBeLessThanOrEqual(16_000);
+  });
+});

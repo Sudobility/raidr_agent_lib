@@ -83,6 +83,13 @@ interface Pass {
   notes: string[];
   /** Only these positions of this list are shown (the rest as null). */
   range?: { list: unknown[]; from: number; to: number };
+  /**
+   * Cap on a markup string that is a whole response field (a server-rendered
+   * list), not one field of a list item. Defaults to {@link MAX_HTML_TEXT};
+   * {@link condenseBody}/{@link condenseChunks} raise it to the excerpt budget
+   * so a page's list is not thrown away before extraction sees it.
+   */
+  maxHtml?: number;
 }
 
 function isEmpty(value: unknown): boolean {
@@ -167,7 +174,7 @@ function condense(
     const text = HTML_LIKE.test(value) ? htmlText(value) : value;
     const max =
       text !== value && itemDepth === null
-        ? Math.max(pass.maxString, MAX_HTML_TEXT)
+        ? Math.max(pass.maxString, pass.maxHtml ?? MAX_HTML_TEXT)
         : pass.maxString;
     return text.length > max ? `${text.slice(0, max)}…` : text;
   }
@@ -282,7 +289,8 @@ function render(
   maxString: number,
   maxItems: number,
   window: DateWindow | null,
-  range?: Pass['range']
+  range?: Pass['range'],
+  maxHtml?: number
 ): string {
   const pass: Pass = {
     maxString,
@@ -290,6 +298,7 @@ function render(
     window,
     notes: [],
     ...(range ? { range } : {}),
+    ...(maxHtml !== undefined ? { maxHtml } : {}),
   };
   const json = JSON.stringify(condense(body, pass, '', 0));
   return pass.notes.length > 0 ? `NOTE ${pass.notes.join(' ')}\n${json}` : json;
@@ -308,14 +317,14 @@ export function condenseBody(
 ): string {
   let best: { text: string; items: number } | null = null;
   for (const maxString of STRING_STEPS) {
-    const all = render(body, maxString, ALL_ITEMS, window);
+    const all = render(body, maxString, ALL_ITEMS, window, undefined, max);
     if (all.length <= max) return all;
     let lo = 0;
     let hi = ALL_ITEMS;
     let fit: string | null = null;
     while (lo < hi) {
       const mid = Math.ceil((lo + hi) / 2);
-      const text = render(body, maxString, mid, window);
+      const text = render(body, maxString, mid, window, undefined, max);
       if (text.length <= max) {
         lo = mid;
         fit = text;
@@ -327,7 +336,9 @@ export function condenseBody(
       best = { text: fit, items: lo };
     if (best && best.items >= ENOUGH_ITEMS) return best.text;
   }
-  return best?.text ?? render(body, 40, 1, window).slice(0, max);
+  return (
+    best?.text ?? render(body, 40, 1, window, undefined, max).slice(0, max)
+  );
 }
 
 /** Most excerpts one response is split into. */
@@ -359,7 +370,14 @@ export function condenseChunks(
   max: number,
   window: DateWindow | null = null
 ): string[] {
-  const whole = render(body, STRING_STEPS[0] ?? 200, ALL_ITEMS, window);
+  const whole = render(
+    body,
+    STRING_STEPS[0] ?? 200,
+    ALL_ITEMS,
+    window,
+    undefined,
+    max
+  );
   const list = longestList(body);
   if (whole.length <= max || !list || list.length < 2) {
     return [whole.length <= max ? whole : condenseBody(body, max, window)];
@@ -375,11 +393,14 @@ export function condenseChunks(
       let fit: string | null = null;
       while (lo < hi) {
         const mid = Math.ceil((lo + hi) / 2);
-        const text = render(body, maxString, ALL_ITEMS, window, {
-          list,
-          from,
-          to: mid,
-        });
+        const text = render(
+          body,
+          maxString,
+          ALL_ITEMS,
+          window,
+          { list, from, to: mid },
+          max
+        );
         if (text.length <= max) {
           lo = mid;
           fit = text;
