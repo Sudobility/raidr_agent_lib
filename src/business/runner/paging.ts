@@ -13,7 +13,7 @@
  * page is empty, or (with the request's dates) every dated item is already
  * past them ({@link pastWindow}).
  */
-import type { McpTool } from '@sudobility/raidr_types';
+import type { ApiManifestTool } from '@sudobility/raidr_types';
 import { type DateWindow, itemDate } from './condense';
 
 /** Most pages followed after one planned call. */
@@ -68,12 +68,12 @@ export function pageItems(body: unknown): unknown[] {
   return best;
 }
 
-function params(tool: McpTool): Record<string, Json> {
+function params(tool: ApiManifestTool): Record<string, Json> {
   const schema = tool.inputSchema as { properties?: Record<string, Json> };
   return schema?.properties ?? {};
 }
 
-function findParam(tool: McpTool, re: RegExp): string | null {
+function findParam(tool: ApiManifestTool, re: RegExp): string | null {
   return Object.keys(params(tool)).find(name => re.test(name)) ?? null;
 }
 
@@ -87,7 +87,7 @@ function numberOf(value: unknown): number | null {
  * when there is none or the tool has no parameter to ask for it.
  */
 export function nextPageArgs(
-  tool: McpTool,
+  tool: ApiManifestTool,
   args: Json,
   body: unknown
 ): Json | null {
@@ -146,7 +146,7 @@ export function nextPageArgs(
  * `args` with the tool's page size raised to its schema's `maximum`, when it
  * declares one: fewer, fuller pages.
  */
-export function withLargestPage(tool: McpTool, args: Json): Json {
+export function withLargestPage(tool: ApiManifestTool, args: Json): Json {
   const name = findParam(tool, LIMIT_PARAM);
   if (!name) return args;
   const maximum = numberOf(params(tool)[name]?.maximum);

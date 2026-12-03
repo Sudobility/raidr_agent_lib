@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { McpManifest, McpTool } from '@sudobility/raidr_types';
+import type { ApiManifest, ApiManifestTool } from '@sudobility/raidr_types';
 import type {
   AgentIntent,
   AgentStep,
@@ -566,13 +566,13 @@ describe('rankSites', () => {
   });
 });
 
-const tool = (name: string, description = ''): McpTool =>
+const tool = (name: string, description = ''): ApiManifestTool =>
   ({
     name,
     description,
     inputSchema: { type: 'object', properties: { q: { type: 'string' } } },
     request: { method: 'GET', pathTemplate: `/${name}` },
-  }) as McpTool;
+  }) as ApiManifestTool;
 
 function contextOf(
   apiHost: string,
@@ -591,7 +591,7 @@ function contextOf(
         tool('my_tickets'),
         tool('get_event'),
       ],
-    } as unknown as McpManifest,
+    } as unknown as ApiManifest,
     toolAuth,
     routes: [],
   };

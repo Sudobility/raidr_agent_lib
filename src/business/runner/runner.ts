@@ -1,7 +1,7 @@
 /**
  * One run: for each chosen site, the agent loop and then result extraction,
  * streamed as AI SDK–shaped data parts. Shared by raidr_agent_api (cloud runs:
- * ShapeShyft + raidr's hosted MCP) and the app (local runs: the user's own
+ * ShapeShyft + raidr's hosted UTCP endpoint) and the app (local runs: the user's own
  * LLM key + direct site calls).
  *
  * Per site (at most `concurrency` sites at once):
@@ -22,9 +22,9 @@
  * RN-safe: no Node imports, no `URL` class (React Native's is incomplete).
  */
 import {
+  type ApiManifest,
+  type ApiManifestTool,
   MAX_UPSTREAM_BYTES,
-  type McpManifest,
-  type McpTool,
   parseHttpUrl,
 } from '@sudobility/raidr_types';
 import type {
@@ -79,7 +79,7 @@ export interface AiTransport {
 
 /** Where manifests come from (what {@link DirectSiteConnector} needs). */
 export interface SiteCatalog {
-  manifest(apiHost: string): Promise<McpManifest>;
+  manifest(apiHost: string): Promise<ApiManifest>;
 }
 
 /** Where site contexts come from: `GET /sites/:apiHost/context`, cached by the caller. */
@@ -198,18 +198,18 @@ function words(text: string): Set<string> {
  * with the request, capped at `MAX_TOOLS`.
  */
 export function rankTools(
-  tools: McpTool[],
+  tools: ApiManifestTool[],
   text: string,
   preferred: string[] = []
-): McpTool[] {
+): ApiManifestTool[] {
   const wanted = words(text);
-  const score = (t: McpTool) => {
+  const score = (t: ApiManifestTool) => {
     let s = t.request.method === 'GET' ? 2 : 0;
     for (const w of words(`${t.name} ${t.description}`))
       if (wanted.has(w)) s += 3;
     return s;
   };
-  const rank = (t: McpTool) => {
+  const rank = (t: ApiManifestTool) => {
     const i = preferred.indexOf(t.name);
     return i < 0 ? preferred.length : i;
   };
@@ -222,7 +222,7 @@ export function rankTools(
 
 /**
  * A tool call's body as JSON: the connector's parsed `body`, else `text`
- * parsed (a leading `HTTP 200` line, as raidr's hosted MCP writes it, is
+ * parsed (a leading `HTTP 200` line, as raidr's hosted UTCP endpoint writes it, is
  * skipped). Undefined when it is not JSON or is over `MAX_UPSTREAM_BYTES`.
  */
 export function parseCallBody(result: ToolCallResult): unknown {
@@ -296,7 +296,7 @@ const graphqlSchemaCache = new Map<string, { at: number; summary: string }>();
  */
 async function graphqlSchemas(
   apiHost: string,
-  tools: McpTool[],
+  tools: ApiManifestTool[],
   session: ToolSession
 ): Promise<Record<string, string>> {
   const byTool: Record<string, string> = {};

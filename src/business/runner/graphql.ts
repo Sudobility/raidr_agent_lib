@@ -8,7 +8,7 @@
  * ({@link summarizeSchema}): the root query fields with their arguments, and
  * the object, input and enum types reachable from them, as GraphQL SDL lines.
  */
-import type { McpTool } from '@sudobility/raidr_types';
+import type { ApiManifestTool } from '@sudobility/raidr_types';
 
 /** Most characters of schema summary shown to the planner per tool. */
 export const MAX_SCHEMA_SUMMARY = 6_000;
@@ -32,13 +32,13 @@ type Props = Record<
   { type?: unknown; description?: unknown; examples?: unknown; enum?: unknown }
 >;
 
-function properties(tool: McpTool): Props {
+function properties(tool: ApiManifestTool): Props {
   const schema = tool.inputSchema as { properties?: Props } | undefined;
   return schema?.properties ?? {};
 }
 
 /** Whether `tool` sends a GraphQL document in its `query` argument. */
-export function isGraphqlTool(tool: McpTool): boolean {
+export function isGraphqlTool(tool: ApiManifestTool): boolean {
   const query = properties(tool).query;
   if (!query || query.type !== 'string') return false;
   const request = (tool as { request?: { pathTemplate?: unknown } }).request;
@@ -55,7 +55,9 @@ export function isGraphqlTool(tool: McpTool): boolean {
  * plus `operationName` / `variables` when the tool has them, plus the first
  * recorded example (or enum value) of any other required argument.
  */
-export function introspectionArguments(tool: McpTool): Record<string, unknown> {
+export function introspectionArguments(
+  tool: ApiManifestTool
+): Record<string, unknown> {
   const props = properties(tool);
   const args: Record<string, unknown> = { query: INTROSPECTION_QUERY };
   if (props.operationName) args.operationName = 'IntrospectionQuery';

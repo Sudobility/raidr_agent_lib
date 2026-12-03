@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { McpTool } from '@sudobility/raidr_types';
+import type { ApiManifestTool } from '@sudobility/raidr_types';
 import { dateWindow } from './condense';
 import { nextPageArgs, pastWindow, withLargestPage } from './paging';
 
@@ -9,7 +9,7 @@ const tool = (properties: Record<string, object>) =>
     description: '',
     inputSchema: { type: 'object', properties },
     request: { method: 'GET', pathTemplate: '/x' },
-  }) as unknown as McpTool;
+  }) as unknown as ApiManifestTool;
 
 const items = (n: number) => Array.from({ length: n }, (_, i) => ({ id: i }));
 

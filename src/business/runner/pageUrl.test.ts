@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { McpTool } from '@sudobility/raidr_types';
+import type { ApiManifestTool } from '@sudobility/raidr_types';
 import type { SitePageRoute } from '@sudobility/raidr_agent_types';
 import {
   buildPageUrl,
@@ -426,7 +426,7 @@ describe('toolEndpoint', () => {
       description: '',
       inputSchema: { type: 'object' },
       request: { method: 'GET', pathTemplate: '/a/{id}' },
-    } as McpTool;
+    } as ApiManifestTool;
     expect(toolEndpoint(t)).toBe('GET /a/{id}');
     expect(
       toolEndpoint({

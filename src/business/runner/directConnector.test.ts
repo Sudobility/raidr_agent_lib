@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { McpManifest } from '@sudobility/raidr_types';
+import type { ApiManifest } from '@sudobility/raidr_types';
 import { DirectSiteConnector, type FetchLike } from './index';
 
-const manifest: McpManifest = {
+const manifest: ApiManifest = {
   schemaVersion: 1,
   apiHost: 'api.example.com',
   baseUrl: 'https://api.example.com/v1',
@@ -61,7 +61,7 @@ function fakeFetch(
 
 const connector = (
   fetch: FetchLike,
-  m: McpManifest = manifest,
+  m: ApiManifest = manifest,
   maxBytes?: number
 ) =>
   new DirectSiteConnector({

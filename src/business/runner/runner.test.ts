@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { McpManifest, McpTool } from '@sudobility/raidr_types';
+import type { ApiManifest, ApiManifestTool } from '@sudobility/raidr_types';
 import type { AgentStep, RunRequest } from '@sudobility/raidr_agent_types';
 import {
   isBotChallenge,
@@ -15,13 +15,17 @@ import {
   randomId,
 } from './index';
 
-const tool = (name: string, method = 'GET', description = ''): McpTool =>
+const tool = (
+  name: string,
+  method = 'GET',
+  description = ''
+): ApiManifestTool =>
   ({
     name,
     description,
     inputSchema: { type: 'object', properties: {} },
     request: { method, pathTemplate: `/${name}` },
-  }) as McpTool;
+  }) as ApiManifestTool;
 
 const manifest = {
   apiHost: 'api.recipes.example',
@@ -34,7 +38,7 @@ const manifest = {
     tool('get_recipe'),
     tool('delete_account', 'DELETE'),
   ],
-} as unknown as McpManifest;
+} as unknown as ApiManifest;
 
 const input: RunRequest = {
   request: 'Give me a recipe for pad thai',
@@ -330,7 +334,8 @@ describe('runSites', () => {
         ai: ai([]),
         catalog: {
           manifest: async (h: string) => {
-            if (h === 'x') throw new Error('raidr /mcps/x: MCP not found');
+            if (h === 'x')
+              throw new Error('raidr /manifests/x: API manifest not found');
             return manifest;
           },
         },
@@ -339,7 +344,7 @@ describe('runSites', () => {
     );
     expect(outcome.sites.find(s => s.apiHost === 'x')).toMatchObject({
       status: 'failed',
-      error: 'raidr /mcps/x: MCP not found',
+      error: 'raidr /manifests/x: API manifest not found',
     });
     expect(
       outcome.sites.find(s => s.apiHost === 'api.recipes.example')
@@ -405,7 +410,7 @@ describe('runSites (v2: context, prepared tools, inputs, page URLs, best)', () =
       inputSchema: { type: 'object', properties: {} },
       request: { method: 'GET', pathTemplate: path },
       ...(endpointKey ? { evidence: { endpointKey, calls: 1 } } : {}),
-    }) as McpTool;
+    }) as ApiManifestTool;
 
   const context = {
     manifest: {
@@ -422,7 +427,7 @@ describe('runSites (v2: context, prepared tools, inputs, page URLs, best)', () =
           'GET /discover/bootstrap-page'
         ),
       ],
-    } as unknown as McpManifest,
+    } as unknown as ApiManifest,
     toolAuth: {},
     routes: [
       {
@@ -515,7 +520,7 @@ describe('runSites (v2: context, prepared tools, inputs, page URLs, best)', () =
         catalog: { context: async () => context },
         connector: {
           open: async () => ({
-            // Hosted-MCP style text: a status line, then pretty JSON.
+            // Hosted-UTCP style text: a status line, then pretty JSON.
             callTool: async () => ({
               ok: true,
               httpStatus: 200,

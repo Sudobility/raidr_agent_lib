@@ -26,7 +26,7 @@
  *
  * RN-safe: no `URL` class.
  */
-import { type McpTool, parseHttpUrl } from '@sudobility/raidr_types';
+import { type ApiManifestTool, parseHttpUrl } from '@sudobility/raidr_types';
 import {
   type ResultSource,
   SITE_PAGE_ROUTE_SOURCES,
@@ -34,7 +34,7 @@ import {
 } from '@sudobility/raidr_agent_types';
 
 /** The endpoint key of a tool: `evidence.endpointKey`, else `METHOD /path/{template}`. */
-export function toolEndpoint(tool: McpTool): string {
+export function toolEndpoint(tool: ApiManifestTool): string {
   return (
     tool.evidence?.endpointKey ??
     `${tool.request.method} ${tool.request.pathTemplate}`

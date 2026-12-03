@@ -1,7 +1,7 @@
 /**
  * Calls a site's API straight from the device, for local runs: the user's
  * site token goes from the device to the site and nowhere else (not through
- * raidr_api's hosted MCP proxy, not through raidr_agent_api).
+ * raidr_api's hosted UTCP endpoint, not through raidr_agent_api).
  *
  * Same mapping and refusals as the hosted proxy, from raidr_types:
  * `buildUpstreamRequest` maps the tool call, `assertSafeUpstream` refuses the

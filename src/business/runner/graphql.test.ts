@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { McpTool } from '@sudobility/raidr_types';
+import type { ApiManifestTool } from '@sudobility/raidr_types';
 import {
   INTROSPECTION_QUERY,
   introspectionArguments,
@@ -21,7 +21,7 @@ const graphqlTool = {
     },
   },
   request: { method: 'POST', pathTemplate: '/discover/graphql' },
-} as unknown as McpTool;
+} as unknown as ApiManifestTool;
 
 describe('isGraphqlTool', () => {
   it('needs a string query and a GraphQL mention', () => {
@@ -31,7 +31,7 @@ describe('isGraphqlTool', () => {
       description: 'Search events by text.',
       inputSchema: { properties: { query: { type: 'string' } } },
       request: { method: 'GET', pathTemplate: '/api/search' },
-    } as unknown as McpTool;
+    } as unknown as ApiManifestTool;
     expect(isGraphqlTool(search)).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { McpManifest } from '@sudobility/raidr_types';
+import type { ApiManifest } from '@sudobility/raidr_types';
 import type { AgentIntent } from '@sudobility/raidr_agent_types';
 import { createLocalRunRecorder, runSites, type RunPart } from './index';
 
@@ -41,7 +41,7 @@ describe('createLocalRunRecorder', () => {
           request: { method: 'GET', pathTemplate: '/s' },
         },
       ],
-    } as unknown as McpManifest;
+    } as unknown as ApiManifest;
     let planned = false;
     await runSites(
       {
