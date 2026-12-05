@@ -3,11 +3,14 @@ import type { ApiManifest, ApiManifestTool } from '@sudobility/raidr_types';
 import type { AgentStep, RunRequest } from '@sudobility/raidr_agent_types';
 import {
   isBotChallenge,
+  isResolverTool,
   type AiTransport,
   MAX_TOOLS,
+  pickResolver,
   rankTools,
   runSites,
   safeUrl,
+  searchParamOf,
   type SiteCatalog,
   type SiteConnector,
   parseCallBody,
@@ -120,6 +123,187 @@ describe('rankTools', () => {
         'x'
       )
     ).toHaveLength(MAX_TOOLS);
+  });
+});
+
+describe('resolver detection (autocomplete-first)', () => {
+  const stool = (
+    name: string,
+    props: Record<string, unknown>,
+    required?: string[]
+  ): ApiManifestTool =>
+    ({
+      name,
+      description: name,
+      inputSchema: {
+        type: 'object',
+        properties: props,
+        ...(required ? { required } : {}),
+      },
+      request: { method: 'GET', pathTemplate: `/${name}` },
+    }) as ApiManifestTool;
+
+  it('finds the free-text search parameter', () => {
+    expect(searchParamOf(stool('search_events', { q: {} }))).toBe('q');
+    expect(searchParamOf(stool('f', { query: {} }))).toBe('query');
+    expect(searchParamOf(stool('f', { id: {} }))).toBeUndefined();
+  });
+
+  it('treats autocomplete/entity-lookup tools as resolvers, real searches not', () => {
+    expect(isResolverTool(stool('search_attractions', { q: {} }))).toBe(true);
+    expect(isResolverTool(stool('autocomplete', { query: {} }))).toBe(true);
+    expect(isResolverTool(stool('search_locations', { term: {} }))).toBe(true);
+    // The actual keyword search is not a resolver.
+    expect(isResolverTool(stool('search_events', { q: {} }))).toBe(false);
+    expect(isResolverTool(stool('search_products', { q: {} }))).toBe(false);
+    // A resolver-named tool we cannot call with just the term is not safe to run.
+    expect(
+      isResolverTool(stool('search_attractions', { q: {} }, ['q', 'cityId']))
+    ).toBe(false);
+  });
+
+  it('picks the most relevant resolver, none when the site has none', () => {
+    expect(
+      pickResolver([
+        stool('search_events', { q: {} }),
+        stool('search_attractions', { q: {} }),
+      ])?.name
+    ).toBe('search_attractions');
+    expect(pickResolver([stool('search_events', { q: {} })])).toBeUndefined();
+  });
+
+  const resolverManifest = (tools: ApiManifestTool[]) =>
+    ({
+      apiHost: 'eventim.example',
+      title: 'Eventim',
+      description: 'Tickets',
+      siteOrigins: ['https://eventim.example'],
+      auth: { style: 'none' },
+      tools,
+    }) as unknown as ApiManifest;
+
+  const ticketInput: RunRequest = {
+    request: 'Taylor Swift concert tickets',
+    intent: {
+      location_needed: false,
+      intent: 'tickets',
+      labels: ['tickets', 'concerts'],
+      slots: [],
+      resultKind: 'event',
+      query: 'Taylor Swift',
+      what: 'find concert tickets',
+      who: null,
+      how: null,
+      when: null,
+      where: null,
+      why: null,
+      selection: 'all',
+    },
+    sites: [{ apiHost: 'eventim.example' }],
+  };
+
+  function recordingConnector() {
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const connector: SiteConnector = {
+      async open() {
+        return {
+          callTool: async (name, args) => {
+            calls.push({ name, args });
+            const body =
+              name === 'search_attractions'
+                ? { attractions: [{ id: 'ts-1', name: 'Taylor Swift' }] }
+                : {
+                    events: [{ id: 'e1', name: 'The Eras Tour', url: 'eras' }],
+                  };
+            return {
+              ok: true,
+              httpStatus: 200,
+              text: `HTTP 200\n${JSON.stringify(body)}`,
+            };
+          },
+          close: async () => undefined,
+        };
+      },
+    };
+    return { connector, calls };
+  }
+
+  it('runs the resolver before a bare keyword search, forwarding the term', async () => {
+    const model = ai(
+      [
+        {
+          done: false,
+          calls: [{ tool: 'search_events', arguments: '{"q":"Taylor Swift"}' }],
+        },
+        {
+          done: false,
+          calls: [
+            {
+              tool: 'search_events',
+              arguments: '{"q":"Taylor Swift","attractionId":"ts-1"}',
+            },
+          ],
+        },
+      ],
+      [
+        {
+          title: 'The Eras Tour',
+          summary: 's',
+          ref: { callId: 'c1', itemPath: 'events[0]' },
+        },
+      ]
+    );
+    const { connector, calls } = recordingConnector();
+    const { writer } = collector();
+    await runSites(ticketInput, writer, {
+      ai: model,
+      catalog: {
+        manifest: async () =>
+          resolverManifest([
+            stool('search_attractions', { q: {} }),
+            stool('search_events', { q: {} }),
+          ]),
+      },
+      connector,
+      newId: () => randomId(),
+    });
+    // The resolver ran first, with the user's term; the keyword search ran after.
+    expect(calls.map(c => c.name)).toEqual([
+      'search_attractions',
+      'search_events',
+    ]);
+    expect(calls[0]!.args).toEqual({ q: 'Taylor Swift' });
+    expect(calls[1]!.name).toBe('search_events');
+  });
+
+  it('leaves a site without a resolver unchanged', async () => {
+    const model = ai(
+      [
+        {
+          done: false,
+          calls: [{ tool: 'search_events', arguments: '{"q":"Taylor Swift"}' }],
+        },
+      ],
+      [
+        {
+          title: 'The Eras Tour',
+          summary: 's',
+          ref: { callId: 'c1', itemPath: 'events[0]' },
+        },
+      ]
+    );
+    const { connector, calls } = recordingConnector();
+    const { writer } = collector();
+    await runSites(ticketInput, writer, {
+      ai: model,
+      catalog: {
+        manifest: async () =>
+          resolverManifest([stool('search_events', { q: {} })]),
+      },
+      connector,
+      newId: () => randomId(),
+    });
+    expect(calls.map(c => c.name)).toEqual(['search_events']);
   });
 });
 

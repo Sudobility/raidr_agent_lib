@@ -220,6 +220,61 @@ export function rankTools(
     .map(x => x.t);
 }
 
+/** A tool parameter that takes the user's words (`q`/`query`/`term`/`search`…). */
+const SEARCH_PARAM_RE =
+  /^(q|query|search|keywords?|term|text|search_?term|search_?query|search_?text|searchterm)$/i;
+
+type ToolShape = { name: string; inputSchema?: unknown };
+
+function schemaProps(t: ToolShape): Record<string, unknown> {
+  return (
+    ((t.inputSchema ?? {}) as { properties?: Record<string, unknown> })
+      .properties ?? {}
+  );
+}
+
+function schemaRequired(t: ToolShape): string[] {
+  const r = ((t.inputSchema ?? {}) as { required?: unknown }).required;
+  return Array.isArray(r) ? (r as string[]) : [];
+}
+
+/** The free-text search parameter a tool takes (`q`/`query`/`term`…), if any. */
+export function searchParamOf(t: ToolShape): string | undefined {
+  return Object.keys(schemaProps(t)).find(p => SEARCH_PARAM_RE.test(p));
+}
+
+/**
+ * A resolver (autocomplete / typeahead) tool: it turns the user's words into
+ * the entity ids or slugs a keyword-search tool needs. Many event and ticket
+ * sites gate `search_events` behind one (`search_attractions` → attraction id),
+ * so calling the search tool with a raw string returns 200-with-no-items.
+ * Recognised by name — autocomplete/typeahead/suggest/lookup/resolve, or a
+ * `search_<entity>` where the entity is an attraction/artist/location/venue/… —
+ * and it must be callable with just the free-text term (no other required input
+ * we cannot supply), so running it first is always safe.
+ */
+export function isResolverTool(t: ToolShape): boolean {
+  const sp = searchParamOf(t);
+  if (!sp) return false;
+  const n = t.name.toLowerCase();
+  const looksResolver =
+    /auto.?complete|type.?ahead|sugg|lookup|resolve/.test(n) ||
+    /(^|_)search_?(attraction|artist|performer|act|location|city|cities|venue|team|place|suggest)/.test(
+      n
+    );
+  if (!looksResolver) return false;
+  return schemaRequired(t).every(r => r === sp);
+}
+
+/**
+ * The site's best resolver for this request, from the request-ranked tool list
+ * so the most relevant one comes first (`search_attractions` for "Taylor
+ * Swift"). Undefined when the site has none — then search runs unchanged.
+ */
+export function pickResolver<T extends ToolShape>(ranked: T[]): T | undefined {
+  return ranked.find(isResolverTool);
+}
+
 /**
  * A tool call's body as JSON: the connector's parsed `body`, else `text`
  * parsed (a leading `HTTP 200` line, as raidr's hosted UTCP endpoint writes it, is
@@ -388,6 +443,10 @@ export async function runSite(
       `${input.request} ${input.intent.query}`,
       preferred
     );
+    // A resolver/autocomplete tool the keyword search may depend on (see
+    // isResolverTool). Run at most once, before the first bare keyword search.
+    const resolver = pickResolver(tools);
+    let resolverRan = false;
     session = await deps.connector.open(apiHost, site.token);
     const schemas = await graphqlSchemas(apiHost, tools, session);
     const window = dateWindow(input.intent.when);
@@ -407,6 +466,71 @@ export async function runSite(
     const statuses: Array<number | undefined> = [];
     /** Calls already made (tool + arguments); models re-plan them anyway. */
     const made = new Set<string>();
+    // Run a resolver (autocomplete) call: streamed and recorded like any call,
+    // but kept out of `responses` — its output (entity ids/slugs) feeds the
+    // planner through `history`, it is not an answer to extract into a card.
+    const runResolver = async (
+      open: ToolSession,
+      resolverTool: ApiManifestTool,
+      callArgs: Record<string, unknown>
+    ): Promise<void> => {
+      const name = resolverTool.name;
+      const callId = newId();
+      const running: CallData = {
+        callId,
+        apiHost,
+        tool: name,
+        arguments: callArgs,
+        status: 'running',
+      };
+      writer.write({ type: 'data-call', id: `call:${callId}`, data: running });
+      const started = Date.now();
+      let done: CallData;
+      try {
+        const result = await open.callTool(name, callArgs);
+        const blocked = isBotChallenge(result.text);
+        const ok =
+          result.ok &&
+          !blocked &&
+          (result.httpStatus === undefined || result.httpStatus < 400);
+        statuses.push(result.httpStatus);
+        const body = ok ? parseCallBody(result) : undefined;
+        const excerpt = blocked
+          ? "The site's bot protection refused this call (a challenge page, not data). Try another tool; repeating this one will not help."
+          : body !== undefined
+            ? condenseBody(body, EXCERPT_BYTES, window)
+            : result.text.slice(0, EXCERPT_BYTES);
+        history.push({
+          tool: name,
+          arguments: callArgs,
+          status: String(result.httpStatus ?? (ok ? 'ok' : 'error')),
+          excerpt,
+        });
+        done = {
+          ...running,
+          status: ok ? 'ok' : 'error',
+          ...(result.httpStatus !== undefined
+            ? { httpStatus: result.httpStatus }
+            : {}),
+          durationMs: Date.now() - started,
+        };
+      } catch (error) {
+        statuses.push(undefined);
+        history.push({
+          tool: name,
+          arguments: callArgs,
+          status: 'error',
+          excerpt: describeError(error),
+        });
+        done = {
+          ...running,
+          status: 'error',
+          durationMs: Date.now() - started,
+        };
+      }
+      writer.write({ type: 'data-call', id: `call:${callId}`, data: done });
+      await options.onCall?.(done);
+    };
     for (let step = 0; step < (options.maxSteps ?? 4); step++) {
       if (options.signal?.aborted) break;
       const planned = planSchema.safeParse(
@@ -471,6 +595,37 @@ export async function runSite(
           continue;
         }
         const open = session;
+        // Autocomplete-first: if this is a bare keyword search and the site has
+        // a resolver that has not run yet, run the resolver with the search
+        // term first, so the next planning step can turn the user's words into
+        // the ids the search needs (many event/ticket sites gate search on it).
+        // The search is dropped from `made` so the planner can reissue it with
+        // the resolved value — or retry it as-is once the resolver has run.
+        const toolSearchParam = searchParamOf(tool);
+        const resolverParam = resolver ? searchParamOf(resolver) : undefined;
+        if (resolver && call.tool === resolver.name) {
+          resolverRan = true; // the planner chose the resolver itself
+        } else if (
+          resolver &&
+          resolverParam &&
+          !resolverRan &&
+          toolSearchParam
+        ) {
+          resolverRan = true;
+          const raw = args[toolSearchParam];
+          const term =
+            typeof raw === 'string' && raw.trim() ? raw : input.intent.query;
+          const resolverArgs: Record<string, unknown> = {
+            [resolverParam]: term,
+          };
+          const rkey = `${resolver.name} ${canonicalJson(resolverArgs)}`;
+          made.delete(key); // let the planner reissue this search next step
+          if (!made.has(rkey)) {
+            made.add(rkey);
+            await runResolver(open, resolver, resolverArgs);
+          }
+          continue;
+        }
         // One call: streamed to the UI, recorded, kept for extraction.
         // `page` > 1 marks a page the runner followed itself.
         const execute = async (
