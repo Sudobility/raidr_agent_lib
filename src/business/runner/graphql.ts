@@ -175,3 +175,36 @@ export function summarizeSchema(
   }
   return out.trimEnd() || null;
 }
+
+/** Up to {@link MAX_FALLBACK_QUERIES} example documents longest-first-trimmed. */
+const MAX_FALLBACK_QUERIES = 6;
+
+/** The example GraphQL documents recorded on a tool's `query` field, if any. */
+export function exampleQueries(tool: ApiManifestTool): string[] {
+  const query = properties(tool).query as { examples?: unknown } | undefined;
+  const examples = query?.examples;
+  if (!Array.isArray(examples)) return [];
+  return examples.filter(
+    (e): e is string => typeof e === 'string' && e.trim().length > 0
+  );
+}
+
+/**
+ * A planner hint built from a tool's recorded example operations, used when the
+ * server refuses introspection. Real operations the site runs are a stronger
+ * guide than an empty schema: the planner adapts one rather than guessing field
+ * names blind. Null when the tool carries no examples.
+ */
+export function exampleQueriesSummary(tool: ApiManifestTool): string | null {
+  const queries = exampleQueries(tool).slice(0, MAX_FALLBACK_QUERIES);
+  if (queries.length === 0) return null;
+  return [
+    'This GraphQL endpoint refuses schema introspection. Below are real',
+    'operations the site itself runs here. Choose the one closest to the',
+    'request and adapt it — keep its field selections, change only the',
+    'arguments and variable values to match the request. Do not invent fields',
+    'that none of these operations use.',
+    '',
+    ...queries.map((q, i) => `# operation ${i + 1}\n${q}`),
+  ].join('\n');
+}

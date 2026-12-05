@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { ApiManifestTool } from '@sudobility/raidr_types';
 import {
   INTROSPECTION_QUERY,
+  exampleQueries,
+  exampleQueriesSummary,
   introspectionArguments,
   isGraphqlTool,
   summarizeSchema,
@@ -111,5 +113,45 @@ describe('summarizeSchema', () => {
       summarizeSchema({ errors: [{ message: 'introspection off' }] })
     ).toBeNull();
     expect(summarizeSchema('nope')).toBeNull();
+  });
+});
+
+describe('exampleQueries / exampleQueriesSummary', () => {
+  const withExamples = {
+    name: 'query_catalog_graphql',
+    description: 'Load catalog data from the GraphQL service.',
+    inputSchema: {
+      type: 'object',
+      required: ['query', 'variables'],
+      properties: {
+        query: {
+          type: 'string',
+          description: 'The GraphQL document to execute.',
+          examples: [
+            'query Products($q:String!){products(keyword:$q){id name price}}',
+            'query SaleOff{saleOff{rules{id}}}',
+          ],
+        },
+        variables: { type: 'object' },
+      },
+    },
+    request: { method: 'POST', pathTemplate: '/v2/graphql/query' },
+  } as unknown as ApiManifestTool;
+
+  it('reads the example documents off the query field', () => {
+    expect(exampleQueries(withExamples)).toHaveLength(2);
+    expect(exampleQueries(graphqlTool)).toEqual([]);
+  });
+
+  it('builds a planner hint naming the real operations', () => {
+    const hint = exampleQueriesSummary(withExamples);
+    expect(hint).toBeTruthy();
+    expect(hint!).toContain('refuses schema introspection');
+    expect(hint!).toContain('query Products($q:String!)');
+    expect(hint!).toContain('query SaleOff');
+  });
+
+  it('is null when there are no examples', () => {
+    expect(exampleQueriesSummary(graphqlTool)).toBeNull();
   });
 });

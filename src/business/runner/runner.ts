@@ -55,6 +55,7 @@ import {
   withLargestPage,
 } from './paging';
 import {
+  exampleQueriesSummary,
   introspectionArguments,
   isGraphqlTool,
   summarizeSchema,
@@ -379,7 +380,10 @@ async function graphqlSchemas(
           graphqlSchemaCache.set(endpoint, { at: Date.now(), summary });
       }
     }
-    const summary = byEndpoint.get(endpoint);
+    // Introspection summary when the server allowed it; otherwise the real
+    // operations recorded on the tool, so a server that blocks introspection
+    // (or an endpoint past the introspection budget) is still usable.
+    const summary = byEndpoint.get(endpoint) || exampleQueriesSummary(tool);
     if (summary) byTool[tool.name] = summary;
   }
   return byTool;
