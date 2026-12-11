@@ -24,7 +24,13 @@ import type {
   ToolAuth,
 } from '@sudobility/raidr_agent_types';
 import type { AiTransport, SiteCatalog, SiteContextSource } from './runner';
-import { loadSiteContext, rankTools } from './runner';
+import {
+  isContentlessTool,
+  isResolverTool,
+  loadSiteContext,
+  rankTools,
+  searchParamOf,
+} from './runner';
 import {
   dedupeSchema,
   MAX_PREPARED_TOOLS,
@@ -206,20 +212,28 @@ export interface RankSitesInput {
   candidates: CandidateSite[];
 }
 
-/** A candidate's most relevant tools, as `rank-sites` sees them. */
-/** Parameters that take the user's words: a tool with one can search for exactly what was asked. */
-const SEARCH_PARAM =
-  /^(q|query|search|keywords?|term|text|search_?term|search_?query|search_?text|searchterm)$/i;
+/**
+ * Whether a tool can actually search for what was asked: it takes the user's
+ * words (a `q`/`query`/`search`… parameter), and it is neither a resolver
+ * (autocomplete/typeahead that only yields ids — {@link isResolverTool}) nor
+ * contentless (analytics/auth/chrome/geo — {@link isContentlessTool}). A site
+ * whose only keyword tool is a suggestion box (coursehorse's
+ * `get_class_search_suggestions`) or a tracker returns 200-with-no-items, so
+ * it must not be ranked above a site that can really search.
+ */
+function toolIsContentSearch(t: {
+  name: string;
+  inputSchema?: unknown;
+}): boolean {
+  return !!searchParamOf(t) && !isResolverTool(t) && !isContentlessTool(t);
+}
 
-/** Whether any of these tools searches by keyword (has a `q`/`query`/`search`… parameter). */
+/** Whether any of these tools can really search by keyword. See {@link toolIsContentSearch}. */
 export function toolsCanSearch(
-  tools: Array<{ inputSchema?: unknown }>
+  tools: Array<{ name?: string; inputSchema?: unknown }>
 ): boolean {
   return tools.some(t =>
-    Object.keys(
-      ((t.inputSchema ?? {}) as { properties?: Record<string, unknown> })
-        .properties ?? {}
-    ).some(p => SEARCH_PARAM.test(p))
+    toolIsContentSearch({ name: t.name ?? '', inputSchema: t.inputSchema })
   );
 }
 
@@ -250,9 +264,7 @@ async function rankingTools(
           description: (t.description ?? '').slice(0, 160),
           params: paramsOf(t).slice(0, 12),
         })),
-      canSearch: manifest.tools.some(t =>
-        paramsOf(t).some(p => SEARCH_PARAM.test(p))
-      ),
+      canSearch: manifest.tools.some(t => toolIsContentSearch(t)),
     };
   } catch {
     // An unreadable manifest just ranks on the description.

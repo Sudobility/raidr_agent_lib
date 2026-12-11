@@ -3,6 +3,8 @@ import type { ApiManifest, ApiManifestTool } from '@sudobility/raidr_types';
 import type { AgentStep, RunRequest } from '@sudobility/raidr_agent_types';
 import {
   isBotChallenge,
+  isContentlessTool,
+  jsonLdItems,
   isResolverTool,
   type AiTransport,
   MAX_TOOLS,
@@ -123,6 +125,54 @@ describe('rankTools', () => {
         'x'
       )
     ).toHaveLength(MAX_TOOLS);
+  });
+
+  it('drops contentless tools so the planner never sees them', () => {
+    const tools = [
+      tool('create_listingdisplay_handlers_telemetry', 'POST'),
+      tool('get_ip_location'),
+      tool('verify_authn_factor', 'POST'),
+      tool('list_home_on_load_syndicated'),
+      tool('search_products', 'GET', 'Search products'),
+    ];
+    expect(rankTools(tools, 'washing machine').map(t => t.name)).toEqual([
+      'search_products',
+    ]);
+  });
+});
+
+describe('contentless tool detection', () => {
+  const t = (name: string): { name: string } => ({ name });
+  it('flags analytics / auth / chrome / geo-IP tools', () => {
+    for (const n of [
+      'create_listingdisplay_handlers_telemetry',
+      'track_analytics_event',
+      'get_authn',
+      'authenticate_user',
+      'verify_authn_factor',
+      'get_factor_verification',
+      'send_passwordless_email',
+      'solve_captcha',
+      'geocode_ip',
+      'get_ip_address',
+      'get_device_type',
+      'get_approximate_location',
+      'list_en_generic_content_footer_v2_syndicated_footer_content',
+    ])
+      expect(isContentlessTool(t(n)), n).toBe(true);
+  });
+  it('does not flag real content tools with lookalike substrings', () => {
+    for (const n of [
+      'list_sessions',
+      'list_tracks',
+      'get_author',
+      'search_products',
+      'list_class_sections',
+      'get_recipe',
+      'search_events',
+      'list_providers_by_location',
+    ])
+      expect(isContentlessTool(t(n)), n).toBe(false);
   });
 });
 
@@ -946,6 +996,59 @@ describe('parseCallBody', () => {
     expect(parseCallBody({ ok: true, text: '[1]' })).toEqual([1]);
     expect(parseCallBody({ ok: true, text: '<html>' })).toBeUndefined();
     expect(parseCallBody({ ok: true, text: '' })).toBeUndefined();
+  });
+
+  it('extracts schema.org items from an HTML page when the body is not JSON', () => {
+    const html = `<!doctype html><head><script type="application/ld+json">
+      {"@context":"https://schema.org","@type":"ItemList","itemListElement":[
+        {"@type":"ListItem","position":1,"item":{"@type":"Product","name":"Coffee Maker A","offers":{"@type":"Offer","price":"49.99"}}},
+        {"@type":"ListItem","position":2,"item":{"@type":"Product","name":"Coffee Maker B","offers":{"@type":"Offer","price":"59.99"}}}
+      ]}</script></head><body>...</body>`;
+    const items = parseCallBody({ ok: true, text: html }) as Array<{
+      name: string;
+    }>;
+    expect(Array.isArray(items)).toBe(true);
+    expect(items.map(i => i.name)).toEqual([
+      'Coffee Maker A',
+      'Coffee Maker B',
+    ]);
+  });
+});
+
+describe('jsonLdItems', () => {
+  it('returns [] when there is no JSON-LD', () => {
+    expect(jsonLdItems('<html><body>no ld here</body></html>')).toEqual([]);
+  });
+
+  it('unwraps ItemList → ListItem.item', () => {
+    const html = `<script type="application/ld+json">{"@type":"ItemList","itemListElement":[
+      {"@type":"ListItem","item":{"@type":"LocalBusiness","name":"Clean Co"}},
+      {"@type":"ListItem","item":{"@type":"LocalBusiness","name":"Tidy Inc"}}]}</script>`;
+    expect(
+      (jsonLdItems(html) as Array<{ name: string }>).map(i => i.name)
+    ).toEqual(['Clean Co', 'Tidy Inc']);
+  });
+
+  it('flattens @graph and keeps only content types (drops WebSite/BreadcrumbList chrome)', () => {
+    const html = `<script type="application/ld+json">{"@context":"https://schema.org","@graph":[
+      {"@type":"WebSite","name":"Example"},
+      {"@type":"BreadcrumbList","itemListElement":[]},
+      {"@type":"Dentist","name":"Dr. Smith DDS"},
+      {"@type":"Event","name":"Jazz Night"}]}</script>`;
+    const names = (jsonLdItems(html) as Array<{ name: string }>)
+      .map(i => i.name)
+      .sort();
+    expect(names).toEqual(['Dr. Smith DDS', 'Jazz Night']);
+  });
+
+  it('collects standalone items across multiple JSON-LD blocks and ignores malformed ones', () => {
+    const html =
+      `<script type="application/ld+json">{"@type":"Product","name":"P1"}</script>` +
+      `<script type="application/ld+json">{ this is not json }</script>` +
+      `<script type="application/ld+json">{"@type":"Recipe","name":"R1"}</script>`;
+    expect(
+      (jsonLdItems(html) as Array<{ name: string }>).map(i => i.name)
+    ).toEqual(['P1', 'R1']);
   });
 });
 

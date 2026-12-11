@@ -14,6 +14,8 @@ export {
   describeError,
   EXCERPT_BYTES,
   isBotChallenge,
+  isContentlessTool,
+  jsonLdItems,
   isResolverTool,
   loadSiteContext,
   MAX_TOOLS,

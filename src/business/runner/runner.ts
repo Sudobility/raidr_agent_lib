@@ -194,9 +194,31 @@ function words(text: string): Set<string> {
 }
 
 /**
+ * A tool that can never return the content a user asked for, whatever the
+ * request: analytics / telemetry / tracking beacons, consent and cookie
+ * banners, sign-in / auth / captcha / one-time-code flows, page chrome
+ * (syndicated header/footer content), and IP-geolocation / device lookups.
+ * Recognised by name, conservatively: the patterns are anchored so they do
+ * not catch content tools like `list_sessions`, `list_tracks` or
+ * `get_author`. Such a tool is never worth offering the planner, and a site
+ * whose only "searchable" tool is one of these cannot actually search, so it
+ * should not be ranked as if it could (see {@link isContentlessTool} callers).
+ */
+const CONTENTLESS_RE =
+  /(telemetry|analytics|pageview|(^|_)beacon(_|$)|(^|_)gtm(_|$)|(^|_)pixel(_|$)|consent|(^|_)cookie|(^|_)auth(n|enticate|enticat)?(_|$)|passwordless|(^|_)sign_?(in|up)(_|$)|(^|_)log_?(in|out)(_|$)|(^|_)mfa(_|$)|(^|_)otp(_|$)|captcha|recaptcha|challenge|(^|_)factor(_|$)|verify_email|verify_authn|syndicated|header_content|footer_content|(^|_)navigation(_|$)|geocode_ip|geo_?ip|ip_location|ip_address|device_type|approximate_location)/i;
+
+/** Whether a tool can never return requested content (by name). See {@link CONTENTLESS_RE}. */
+export function isContentlessTool(t: { name: string }): boolean {
+  return CONTENTLESS_RE.test(t.name);
+}
+
+/**
  * The tools worth showing the planner: `preferred` ones first (in their
  * order), then reads, then by overlap of the tool's name and description
- * with the request, capped at `MAX_TOOLS`.
+ * with the request, capped at `MAX_TOOLS`. Contentless tools (analytics,
+ * auth, page chrome, IP-geo — {@link isContentlessTool}) are dropped first:
+ * they are never worth a call, and offering them only produces 200-with-no-
+ * items or wasted auth attempts.
  */
 export function rankTools(
   tools: ApiManifestTool[],
@@ -215,6 +237,7 @@ export function rankTools(
     return i < 0 ? preferred.length : i;
   };
   return tools
+    .filter(t => !isContentlessTool(t))
     .map((t, i) => ({ t, i, s: score(t), p: rank(t) }))
     .sort((a, b) => a.p - b.p || b.s - a.s || a.i - b.i)
     .slice(0, MAX_TOOLS)
@@ -288,8 +311,82 @@ export function parseCallBody(result: ToolCallResult): unknown {
   try {
     return JSON.parse(text) as unknown;
   } catch {
-    return undefined;
+    // Not JSON. A server-rendered page often embeds its results as schema.org
+    // JSON-LD (<script type="application/ld+json">) — the same structured data
+    // the site publishes for SEO, and a wall-proof source when the results XHR
+    // is bot-walled. Surface those items so the planner/extractor can read them
+    // like any results array.
+    const items = jsonLdItems(text);
+    return items.length > 0 ? items : undefined;
   }
+}
+
+const JSONLD_BLOCK_RE =
+  /<script\b[^>]*\btype\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+// schema.org content types worth returning as results (not WebSite / BreadcrumbList
+// / Organization / SearchAction chrome).
+const JSONLD_CONTENT_TYPE =
+  /(^|[^A-Za-z])(Product|Offer|AggregateOffer|LocalBusiness|Store|Restaurant|FoodEstablishment|Hotel|LodgingBusiness|Event|MusicEvent|SportsEvent|Recipe|JobPosting|Place|TouristAttraction|Service|Course|Apartment|RealEstateListing|Residence|House|MedicalBusiness|Physician|Dentist|Hospital|Book|Movie|TVSeries|CreativeWork|Vehicle|Car)([^A-Za-z]|$)/;
+/** Most JSON-LD items collected from one page. */
+const JSONLD_MAX_ITEMS = 200;
+
+function ldTypeString(node: Record<string, unknown>): string {
+  const t = node['@type'];
+  if (typeof t === 'string') return t;
+  if (Array.isArray(t)) return t.filter(x => typeof x === 'string').join(' ');
+  return '';
+}
+
+function collectJsonLd(node: unknown, out: unknown[], depth: number): void {
+  if (depth > 6 || out.length >= JSONLD_MAX_ITEMS) return;
+  if (Array.isArray(node)) {
+    for (const n of node) collectJsonLd(n, out, depth + 1);
+    return;
+  }
+  if (!node || typeof node !== 'object') return;
+  const obj = node as Record<string, unknown>;
+  if (Array.isArray(obj['@graph']))
+    collectJsonLd(obj['@graph'], out, depth + 1);
+  // ItemList: each itemListElement is usually a ListItem wrapping the real item.
+  const ile = obj.itemListElement;
+  if (Array.isArray(ile)) {
+    for (const el of ile) {
+      if (el && typeof el === 'object' && 'item' in (el as object)) {
+        const item = (el as Record<string, unknown>).item;
+        if (item && typeof item === 'object') out.push(item);
+      } else if (el && typeof el === 'object') {
+        out.push(el);
+      }
+    }
+  }
+  // A standalone content item (e.g. a Product/LocalBusiness page, or one of
+  // several in a listing) is itself a result.
+  if (JSONLD_CONTENT_TYPE.test(ldTypeString(obj))) out.push(obj);
+}
+
+/**
+ * schema.org items embedded in an HTML page's JSON-LD blocks, as a flat list the
+ * extractor can read like any results array. Flattens `@graph`, unwraps
+ * ItemList → itemListElement → ListItem.item, and keeps only content types
+ * (Product, LocalBusiness, Event, Recipe, …), never WebSite/BreadcrumbList
+ * chrome. Empty when the page has no usable JSON-LD.
+ */
+export function jsonLdItems(html: string): unknown[] {
+  if (!html.includes('ld+json')) return [];
+  const out: unknown[] = [];
+  JSONLD_BLOCK_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = JSONLD_BLOCK_RE.exec(html)) !== null) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(m[1].trim()) as unknown;
+    } catch {
+      continue;
+    }
+    collectJsonLd(parsed, out, 0);
+    if (out.length >= JSONLD_MAX_ITEMS) break;
+  }
+  return out.slice(0, JSONLD_MAX_ITEMS);
 }
 
 /**
