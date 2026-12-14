@@ -8,6 +8,7 @@ import type {
   ResultItem,
   SiteContext,
 } from '@sudobility/raidr_agent_types';
+import { fromNowOn } from './steps';
 import {
   type AiTransport,
   MAX_RANKED_SITES,
@@ -633,6 +634,59 @@ describe('prepareSites', () => {
     },
   };
 
+  it('tries alternates when too few chosen sites can serve the request', async () => {
+    const asked: string[] = [];
+    const { ai } = scripted({
+      prepare: (input: Record<string, unknown>) => {
+        const site = (input.site as { apiHost: string }).apiHost;
+        asked.push(site);
+        return site.startsWith('bad')
+          ? { tools: [], login: 'none', fields: [], unsupported: 'wrong kind' }
+          : { tools: ['search_events'], login: 'none', fields: [] };
+      },
+    });
+    const result = await prepareSites(ai, catalog, {
+      request: 'find events',
+      intent,
+      sites: ['bad1.example', 'open.example', 'bad2.example'],
+      alternates: [
+        'bad3.example',
+        'good1.example',
+        'open.example',
+        'good2.example',
+        'bad4.example',
+        'good3.example',
+      ],
+    });
+    // Chosen sites first (the unsupported ones reported), then only the
+    // alternates that can serve; it stops once three sites are supported.
+    expect(result.sites.map(p => p.apiHost)).toEqual([
+      'bad1.example',
+      'open.example',
+      'bad2.example',
+      'good1.example',
+      'good2.example',
+    ]);
+    expect(asked).not.toContain('good3.example');
+  });
+
+  it('leaves alternates alone when enough chosen sites are supported', async () => {
+    const asked: string[] = [];
+    const { ai } = scripted({
+      prepare: (input: Record<string, unknown>) => {
+        asked.push((input.site as { apiHost: string }).apiHost);
+        return { tools: ['search_events'], login: 'none', fields: [] };
+      },
+    });
+    await prepareSites(ai, catalog, {
+      request: 'find events',
+      intent,
+      sites: ['a.example', 'b.example', 'c.example'],
+      alternates: ['d.example'],
+    });
+    expect(asked.sort()).toEqual(['a.example', 'b.example', 'c.example']);
+  });
+
   it('plans each site, checks tools, forces no sign-in for auth none, merges the form', async () => {
     const { ai, seen } = scripted({
       prepare: (input: Record<string, unknown>) => {
@@ -985,5 +1039,74 @@ describe('dedupeResults', () => {
         })
       ).toEqual([]);
     }
+  });
+});
+
+describe('fromNowOn', () => {
+  const base = {
+    language: 'en',
+    intent: 'flight_booking',
+    labels: [],
+    slots: [],
+    resultKind: 'product',
+    query: 'flights',
+    what: 'find flights',
+    who: null,
+    how: null,
+    where: null,
+    why: null,
+    selection: 'best',
+    location_needed: false,
+  } as unknown as Parameters<typeof fromNowOn>[0];
+  const withWhen = (when: { text: string; start?: string; end?: string }) =>
+    ({ ...base, when }) as Parameters<typeof fromNowOn>[0];
+  const now = '2026-12-14T09:00:00-08:00';
+
+  it('starts a month that is under way today', () => {
+    const out = fromNowOn(
+      withWhen({ text: 'in December', start: '2026-12-01', end: '2026-12-31' }),
+      now
+    );
+    expect(out.when).toEqual({
+      text: 'in December',
+      start: '2026-12-14',
+      end: '2026-12-31',
+    });
+  });
+
+  it('keeps a date-time start as a date-time', () => {
+    const out = fromNowOn(
+      withWhen({
+        text: 'this week',
+        start: '2026-12-13T00:00:00-08:00',
+        end: '2026-12-20T23:59:00-08:00',
+      }),
+      now
+    );
+    expect(out.when?.start).toBe(now);
+  });
+
+  it('leaves the past, the future and open periods alone', () => {
+    const past = withWhen({
+      text: 'last month',
+      start: '2026-11-01',
+      end: '2026-11-30',
+    });
+    expect(fromNowOn(past, now)).toBe(past);
+    const lookingBack = withWhen({
+      text: 'this month so far',
+      start: '2026-12-01',
+      end: '2026-12-31',
+    });
+    expect(fromNowOn(lookingBack, now)).toBe(lookingBack);
+    const future = withWhen({
+      text: 'in March',
+      start: '2027-03-01',
+      end: '2027-03-31',
+    });
+    expect(fromNowOn(future, now)).toBe(future);
+    const open = withWhen({ text: 'next Friday', start: '2026-12-18' });
+    expect(fromNowOn(open, now)).toBe(open);
+    expect(fromNowOn(future)).toBe(future);
   });
 });

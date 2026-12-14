@@ -79,10 +79,36 @@ export async function understandIntent(
     ...(input.now ? { now: input.now } : {}),
   });
   try {
-    return toAgentIntent(output, request);
+    return fromNowOn(toAgentIntent(output, request), input.now);
   } catch {
     throw new Error('The model did not understand the request');
   }
+}
+
+/** Words that ask about what already happened. */
+const PAST_PERIOD_RE =
+  /\b(last|past|previous|ago|yesterday|since|so far|history|earlier)\b/i;
+
+/**
+ * `intent` with a period that is under way starting today: "flights in
+ * December", asked on the 14th, is the 14th to the 31st, not a search for
+ * the 1st. Models resolve the month to its first day; a site asked for a
+ * date already gone answers with nothing. Left alone when the request looks
+ * back ("my orders this month so far", "last week"), when the period has no
+ * end, or when it has not started or is already over.
+ */
+export function fromNowOn(intent: AgentIntent, now?: string): AgentIntent {
+  const when = intent.when;
+  if (!now || !when?.start || !when.end) return intent;
+  if (PAST_PERIOD_RE.test(when.text)) return intent;
+  const today = now.slice(0, 10);
+  const startDay = when.start.slice(0, 10);
+  const endDay = when.end.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(today)) return intent;
+  if (!(startDay < today && today <= endDay)) return intent;
+  // Keep the shape the model used: a bare date stays a bare date.
+  const start = when.start.length <= 10 ? today : now;
+  return { ...intent, when: { ...when, start } };
 }
 
 // =============================================================================
@@ -441,7 +467,18 @@ export interface PrepareSitesInput {
   location?: GeoLocation;
   /** apiHosts the user chose. */
   sites: string[];
+  /**
+   * The next-best candidates, in order: tried when too few of `sites` can
+   * serve the request, so a request is not lost because the first few sites
+   * the router ranked turned out to be the wrong kind.
+   */
+  alternates?: string[];
 }
+
+/** Supported sites below which {@link prepareSites} tries alternates. */
+export const MIN_SUPPORTED_SITES = 3;
+/** Most alternates {@link prepareSites} tries. */
+export const MAX_ALTERNATES_TRIED = 16;
 
 /** Most tools shown to `prepare` per site. */
 export const MAX_PREPARE_TOOLS = 40;
@@ -456,6 +493,8 @@ export const MAX_PREPARE_TOOLS = 40;
  *   asks to sign in;
  * - a site the model calls `unsupported`, or whose context cannot be
  *   loaded, is reported with `unsupported` set and left out of the form;
+ * - when fewer than {@link MIN_SUPPORTED_SITES} of them are supported, the
+ *   `alternates` are prepared too and the supported ones added after;
  * - an answer that does not parse gives the 3 best-ranked tools, sign-in
  *   `fallback` when any of them needs the user, and no fields.
  *
@@ -477,6 +516,20 @@ export async function prepareSites(
     }
   };
   await Promise.all(Array.from({ length: Math.min(4, hosts.length) }, worker));
+
+  // Too few of the chosen sites can serve the request: try the next-best
+  // candidates, four at a time, and keep the ones that can.
+  const supported = () => plans.filter(p => !p.plan.unsupported).length;
+  const alternates = [...new Set(input.alternates ?? [])]
+    .filter(host => !hosts.includes(host))
+    .slice(0, MAX_ALTERNATES_TRIED);
+  while (supported() < MIN_SUPPORTED_SITES && alternates.length > 0) {
+    const batch = alternates.splice(0, 4);
+    const tried = await Promise.all(
+      batch.map(apiHost => prepareSite(ai, catalog, input, apiHost))
+    );
+    plans.push(...tried.filter(p => !p.plan.unsupported));
+  }
   return {
     sites: plans.map(p => p.plan),
     form: mergeForm(plans.filter(p => !p.plan.unsupported).map(p => p.fields)),

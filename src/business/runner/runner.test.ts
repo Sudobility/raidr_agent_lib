@@ -4,6 +4,9 @@ import type { AgentStep, RunRequest } from '@sudobility/raidr_agent_types';
 import {
   isBotChallenge,
   isContentlessTool,
+  feedItems,
+  pageLinkItems,
+  pageOwnText,
   jsonLdItems,
   isResolverTool,
   type AiTransport,
@@ -1064,5 +1067,202 @@ describe('isBotChallenge', () => {
     expect(
       isBotChallenge('{"items":[{"name":"Captcha the flag night"}]}')
     ).toBe(false);
+  });
+});
+
+describe('feedItems', () => {
+  const rss = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><title>Site</title><link>https://n.example</link>
+<item><title><![CDATA[Chips &amp; more]]></title><link>https://n.example/a</link><pubDate>Sun, 13 Dec 2026 10:00:00 GMT</pubDate>
+<description>&lt;p&gt;A &lt;b&gt;new&lt;/b&gt; chip.&lt;/p&gt;</description><dc:creator>Ann</dc:creator><category>Tech</category><category><![CDATA[AI]]></category></item>
+<item><title>Second</title><guid>https://n.example/b</guid></item>
+</channel></rss>`;
+
+  it('reads RSS items as plain records', () => {
+    expect(feedItems(rss)).toEqual([
+      {
+        title: 'Chips & more',
+        url: 'https://n.example/a',
+        published: 'Sun, 13 Dec 2026 10:00:00 GMT',
+        summary: 'A new chip.',
+        author: 'Ann',
+        categories: ['Tech', 'AI'],
+      },
+      { title: 'Second', url: 'https://n.example/b' },
+    ]);
+  });
+
+  it('reads Atom entries, taking the alternate link', () => {
+    const atom = `<feed xmlns="http://www.w3.org/2005/Atom"><title>F</title><link href="https://n.example/"/>
+<entry><title type="html">Hello &#8212; world</title><link rel="self" href="https://n.example/self"/><link rel="alternate" href="https://n.example/p/1"/>
+<updated>2026-12-13T09:00:00Z</updated><summary>Short</summary><author><name>Bo</name></author><category term="news"/></entry></feed>`;
+    expect(feedItems(atom)).toEqual([
+      {
+        title: 'Hello \u2014 world',
+        url: 'https://n.example/p/1',
+        published: '2026-12-13T09:00:00Z',
+        summary: 'Short',
+        author: 'Bo',
+        categories: ['news'],
+      },
+    ]);
+  });
+
+  it('is empty for anything that is not a feed', () => {
+    expect(feedItems('<html><item><title>x</title></item></html>')).toEqual([]);
+    expect(feedItems('{"a":1}')).toEqual([]);
+  });
+
+  it('parseCallBody returns feed entries for an XML feed response', () => {
+    const body = parseCallBody({ ok: true, httpStatus: 200, text: rss });
+    expect(Array.isArray(body) && body.length).toBe(2);
+  });
+});
+
+describe('pageLinkItems', () => {
+  const card = (n: number) =>
+    `<li class="card"><a href="/opera/show-${n}"><img alt="Show ${n} poster" src="x.jpg"></a><h3><a href="/opera/show-${n}">Show ${n} &amp; Friends</a></h3><p>2 Jan &ndash; 20 Mar 2027</p><span>Main Theatre</span></li>`;
+  const page = (cards: number) =>
+    `<html><head><title>What's on</title></head><body><header><a href="/">Home</a><nav><a href="/visit">Visit</a><a href="/shop">Shop</a></nav></header>
+<main><ul>${Array.from({ length: cards }, (_, i) => card(i + 1)).join('')}</ul><a href="#top">Top</a><a href="mailto:x@y.z">Mail</a></main>
+<footer><a href="/privacy">Privacy</a></footer><script>var a = '<a href="/junk">junk</a>';</script></body></html>`;
+
+  it('reads each listed entry once, with the text that follows its link', () => {
+    const items = pageLinkItems(page(6));
+    expect(items).toHaveLength(6);
+    expect(items[0]).toEqual({
+      title: 'Show 1 & Friends',
+      url: '/opera/show-1',
+      text: '2 Jan – 20 Mar 2027 Main Theatre',
+    });
+    expect(items.map(i => i.url)).not.toContain('/visit');
+    expect(items.map(i => i.url)).not.toContain('/junk');
+  });
+
+  it('is empty for a page with too few links, and for non-pages', () => {
+    expect(pageLinkItems(page(3))).toEqual([]);
+    expect(pageLinkItems('plain text')).toEqual([]);
+    expect(pageLinkItems('<div id="root"></div>')).toEqual([]);
+  });
+
+  it('parseCallBody falls back to the page text and the listed links for plain HTML', () => {
+    const body = parseCallBody({
+      ok: true,
+      httpStatus: 200,
+      text: page(8),
+    }) as Array<Record<string, unknown>>;
+    expect(body).toHaveLength(9);
+    expect(body[0]!.pageTitle).toBe("What's on");
+    expect(body[1]).toMatchObject({ url: '/opera/show-1' });
+  });
+});
+
+describe('pageOwnText', () => {
+  const status = `<html><head><title>Is Gmail Down? &bull; Live Status</title>
+<meta name="description" content="See if Gmail is down right now or if it&#39;s just you."></head>
+<body><header><a href="/">Outage.Report</a><nav><a href="/services">Services</a></nav></header>
+<main><h1>Is Gmail down?</h1><p>Working normally</p><p>Gmail appears to be working normally: report volume is within the typical range for this time of day.</p><a href="/gmail/report">Report Problem</a></main>
+<footer><a href="/privacy">Privacy</a></footer><script>var x = "<main>not this</main>";</script></body></html>`;
+
+  it("reads the page's title, description and main text, without its chrome", () => {
+    expect(pageOwnText(status)).toEqual({
+      pageTitle: 'Is Gmail Down? • Live Status',
+      pageDescription: "See if Gmail is down right now or if it's just you.",
+      pageText:
+        'Is Gmail down? Working normally Gmail appears to be working normally: report volume is within the typical range for this time of day. Report Problem',
+    });
+  });
+
+  it('cuts long text to 1,000 characters and skips a shell with almost none', () => {
+    const long = `<html><body><main><p>${'status word '.repeat(300)}</p></main></body></html>`;
+    expect((pageOwnText(long)!.pageText as string).length).toBe(1000);
+    expect(
+      pageOwnText('<html><body><main><p>Loading</p></main></body></html>')
+    ).toBeUndefined();
+    expect(pageOwnText('{"not":"a page"}')).toBeUndefined();
+  });
+
+  it('parseCallBody leads with the page text when the page has too few links to be a list', () => {
+    // A status page: one link in its body, so no link entries at all.
+    expect(parseCallBody({ ok: true, httpStatus: 200, text: status })).toEqual([
+      pageOwnText(status),
+    ]);
+  });
+
+  it('parseCallBody puts the page text before structured data that only describes the page', () => {
+    const article = status.replace(
+      '</head>',
+      '<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"item":{"@type":"WebPage","name":"Home"}},{"@type":"ListItem","position":2,"name":"Gmail"}]},{"@type":"Article","headline":"Gmail down? Current status and problems"}]}</script></head>'
+    );
+    const body = parseCallBody({
+      ok: true,
+      httpStatus: 200,
+      text: article,
+    }) as Array<Record<string, unknown>>;
+    // The breadcrumb trail is not content; the Article is the page itself.
+    expect(body).toHaveLength(2);
+    expect(body[0]!.pageText).toContain('Working normally');
+    expect(body[1]).toMatchObject({ '@type': 'Article' });
+  });
+
+  it('parseCallBody leaves a real JSON-LD listing as it is', () => {
+    const events = Array.from({ length: 3 }, (_, i) => ({
+      '@type': 'Event',
+      name: `Event ${i + 1}`,
+      startDate: '2026-12-19',
+    }));
+    const listing = status.replace(
+      '</head>',
+      `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'ItemList', itemListElement: events.map((item, i) => ({ '@type': 'ListItem', position: i + 1, item })) })}</script></head>`
+    );
+    expect(parseCallBody({ ok: true, httpStatus: 200, text: listing })).toEqual(
+      events
+    );
+  });
+});
+
+describe('rankTools: search and page tools', () => {
+  const tool = (
+    name: string,
+    description: string,
+    props: Record<string, unknown> = {},
+    contentType?: string
+  ) =>
+    ({
+      name,
+      description,
+      inputSchema: { type: 'object', properties: props },
+      request: { method: 'GET', pathTemplate: `/${name}` },
+      ...(contentType ? { responseHints: { contentType } } : {}),
+    }) as unknown as ApiManifestTool;
+  const tools = [
+    tool(
+      'list_product_updates',
+      'List product updates shown in Miami next month'
+    ),
+    tool('search_destination_autocomplete', 'Autocomplete a destination', {
+      q: { type: 'string' },
+    }),
+    tool('get_refund_view', 'Show a refund request'),
+    tool(
+      'search_events',
+      'Search by keyword and place',
+      { query: { type: 'string' }, place: { type: 'string' } },
+      'text/html'
+    ),
+    tool('list_feed', 'Latest articles', {}, 'application/rss+xml'),
+  ];
+
+  it('puts the keyword search first though the request shares no word with it', () => {
+    const ranked = rankTools(tools, 'EDM shows in Miami next month').map(
+      t => t.name
+    );
+    expect(ranked[0]).toBe('search_events');
+    expect(ranked.indexOf('list_feed')).toBeLessThan(
+      ranked.indexOf('get_refund_view')
+    );
+    expect(ranked.indexOf('search_events')).toBeLessThan(
+      ranked.indexOf('search_destination_autocomplete')
+    );
   });
 });

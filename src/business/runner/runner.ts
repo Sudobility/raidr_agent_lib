@@ -212,6 +212,10 @@ export function isContentlessTool(t: { name: string }): boolean {
   return CONTENTLESS_RE.test(t.name);
 }
 
+/** A tool that completes what the user is typing rather than searching. */
+const SUGGEST_TOOL_RE =
+  /suggest|autocomplete|auto_complete|typeahead|type_ahead/i;
+
 /**
  * The tools worth showing the planner: `preferred` ones first (in their
  * order), then reads, then by overlap of the tool's name and description
@@ -230,6 +234,18 @@ export function rankTools(
     let s = t.request.method === 'GET' ? 2 : 0;
     for (const w of words(`${t.name} ${t.description}`))
       if (wanted.has(w)) s += 3;
+    // A tool that takes the user's own words can answer a request whose
+    // words its description never mentions ("EDM shows in Miami" against
+    // "search events by keyword"). Suggest/autocomplete tools take words
+    // too but return completions, not results.
+    if (searchParamOf(t) && !SUGGEST_TOOL_RE.test(t.name)) s += 6;
+    // A page or feed the crawler proved lists results with one plain GET.
+    const type = t.responseHints?.contentType;
+    if (
+      t.request.method === 'GET' &&
+      (type === 'text/html' || type === 'application/rss+xml')
+    )
+      s += 4;
     return s;
   };
   const rank = (t: ApiManifestTool) => {
@@ -316,9 +332,223 @@ export function parseCallBody(result: ToolCallResult): unknown {
     // the site publishes for SEO, and a wall-proof source when the results XHR
     // is bot-walled. Surface those items so the planner/extractor can read them
     // like any results array.
+    // A news or blog site's RSS/Atom feed is its list of latest entries.
+    const entries = feedItems(text);
+    if (entries.length > 0) return entries;
+    // One or two items is a page describing itself (an Article naming the
+    // page), not a list: its words carry the answer, so they go first.
     const items = jsonLdItems(text);
-    return items.length > 0 ? items : undefined;
+    if (items.length > SELF_DESCRIBING_ITEMS) return items;
+    if (items.length > 0) {
+      const self = pageOwnText(text);
+      return self ? [self, ...items] : items;
+    }
+    // A server-rendered page with no structured data still lists its entries
+    // as links (an event card, a product tile): read those.
+    // The page's own words come first: a page that answers by itself (a
+    // service's status, a venue's opening hours, a fare table) says so in its
+    // text, and its links alone ("Report a problem", "FAQ") would lose that.
+    const links = pageLinkItems(text);
+    const own = pageOwnText(text);
+    if (links.length > 0) return own ? [own, ...links] : links;
+    return own ? [own] : undefined;
   }
+}
+
+/** At most this many JSON-LD items is a page about itself, not a listing. */
+const SELF_DESCRIBING_ITEMS = 2;
+const PAGE_MAIN_RE = /<(main|article)\b[^>]*>([\s\S]*?)<\/\1>/i;
+const MAX_PAGE_TEXT = 1_000;
+const MIN_PAGE_TEXT = 80;
+
+/**
+ * What a server-rendered page says for itself, as one record
+ * `{ pageTitle, pageDescription?, pageText }`: its `<title>`, its meta
+ * description and the start of its main text (`<main>` or `<article>` when it
+ * has one, else the body without header, navigation and footer), cut to 1,000
+ * characters. Undefined when that text is under 80 characters (a shell, a
+ * redirect stub) or `html` is not a page.
+ *
+ * The keys are not a link entry's `title`/`url`/`text` on purpose: this record
+ * is the page, to be read when the page itself answers the request, not one
+ * more entry of its list.
+ */
+export function pageOwnText(html: string): Record<string, unknown> | undefined {
+  if (!/<(html|body|main|article)\b/i.test(html)) return undefined;
+  const clean = html.replace(/<!--[\s\S]*?-->/g, ' ');
+  const pageTitle = feedText(
+    /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(clean)?.[1] ?? ''
+  );
+  const metaTag =
+    /<meta\b[^>]*\bname\s*=\s*["']description["'][^>]*>/i.exec(clean)?.[0] ??
+    '';
+  const pageDescription = feedText(
+    /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i
+      .exec(metaTag)
+      ?.slice(1)
+      .find(Boolean) ?? ''
+  );
+  const body = clean.replace(PAGE_CHROME_RE, ' ');
+  const main = PAGE_MAIN_RE.exec(body)?.[2] ?? body;
+  const pageText = feedText(main).slice(0, MAX_PAGE_TEXT);
+  if (pageText.length < MIN_PAGE_TEXT) return undefined;
+  return {
+    ...(pageTitle ? { pageTitle } : {}),
+    ...(pageDescription ? { pageDescription } : {}),
+    pageText,
+  };
+}
+
+const PAGE_CHROME_RE =
+  /<(script|style|svg|noscript|head|header|nav|footer|template|iframe)\b[\s\S]*?<\/\1>/gi;
+const PAGE_ANCHOR_RE = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+const MIN_PAGE_LINKS = 5;
+const MAX_PAGE_LINKS = 300;
+const MAX_LINK_TEXT = 180;
+
+/**
+ * The entries a server-rendered page lists, read from its links: each link
+ * outside the page's header, navigation and footer as `{ title, url, text }`,
+ * where `text` is what follows the link up to the next one (a date, a venue, a
+ * price). One entry per URL, at most 300; empty when the page has fewer than
+ * five such links (a shell, an error page).
+ */
+export function pageLinkItems(html: string): Array<Record<string, unknown>> {
+  if (!/<a\b/i.test(html) || !/<(html|body|div|main|section|ul)\b/i.test(html))
+    return [];
+  const body = html
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(PAGE_CHROME_RE, ' ');
+  const plain = (markup: string) => feedText(markup).slice(0, MAX_LINK_TEXT);
+  const anchors = Array.from(body.matchAll(PAGE_ANCHOR_RE));
+  const byUrl = new Map<string, { title: string; url: string; text: string }>();
+  anchors.forEach((match, index) => {
+    const attrs = match[1] ?? '';
+    const url = (/\bhref\s*=\s*["']([^"']+)["']/i.exec(attrs)?.[1] ?? '')
+      .replace(/&amp;/g, '&')
+      .trim();
+    if (!url || /^(#|javascript:|mailto:|tel:)/i.test(url)) return;
+    const inner = match[2] ?? '';
+    const title =
+      plain(inner) ||
+      plain(/\balt\s*=\s*["']([^"']*)["']/i.exec(inner)?.[1] ?? '') ||
+      plain(
+        /\b(?:aria-label|title)\s*=\s*["']([^"']*)["']/i.exec(attrs)?.[1] ?? ''
+      );
+    const end = (match.index ?? 0) + match[0].length;
+    const next =
+      anchors[index + 1]?.index ?? Math.min(body.length, end + 2_000);
+    // A cut inside a tag leaves its opening half: drop it.
+    const text = plain(
+      body.slice(end, Math.min(next, end + 2_000)).replace(/<[^>]*$/, '')
+    );
+    const seen = byUrl.get(url);
+    if (!seen) {
+      if (byUrl.size < MAX_PAGE_LINKS) byUrl.set(url, { title, url, text });
+      return;
+    }
+    // A card often links twice (image, then heading): keep the fuller wording.
+    if (title.length > seen.title.length) seen.title = title;
+    if (text.length > seen.text.length) seen.text = text;
+  });
+  const items = Array.from(byUrl.values())
+    .filter(item => item.title.length >= 3)
+    .map(item => (item.text ? item : { title: item.title, url: item.url }));
+  return items.length >= MIN_PAGE_LINKS ? items : [];
+}
+
+const FEED_ROOT_RE =
+  /^\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*|<\?[^>]*\?>\s*)*<(?:rss|feed|rdf:RDF)\b/i;
+const FEED_ENTRY_RE = /<(item|entry)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+const MAX_FEED_ITEMS = 100;
+const MAX_FEED_SUMMARY = 500;
+
+/** XML text content as plain text: CDATA unwrapped, markup dropped, entities decoded. */
+function feedText(raw: string): string {
+  const decode = (v: string) =>
+    v
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#0*39;|&apos;/g, "'")
+      .replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)))
+      .replace(/&#x([0-9a-f]+);/gi, (_, n: string) =>
+        String.fromCodePoint(parseInt(n, 16))
+      )
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&[nm]dash;/g, '–')
+      .replace(/&hellip;/g, '…')
+      .replace(/&bull;/g, '•')
+      .replace(/&middot;/g, '·')
+      .replace(/&raquo;/g, '»')
+      .replace(/&laquo;/g, '«')
+      .replace(/&[lr]squo;/g, "'")
+      .replace(/&[lr]dquo;/g, '"')
+      .replace(/&amp;/g, '&');
+  let text = raw.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+  // Escaped HTML (`&lt;p&gt;`) becomes markup once decoded, so strip after.
+  text = decode(text).replace(/<[^>]+>/g, ' ');
+  return decode(text).replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * The entries of an RSS 2.0, RSS 1.0 (RDF) or Atom feed as plain records
+ * (`title`, `url`, `published`, `summary`, `author`, `categories`), at most
+ * 100. Empty when `xml` is not a feed.
+ */
+export function feedItems(xml: string): Array<Record<string, unknown>> {
+  if (!FEED_ROOT_RE.test(xml)) return [];
+  const items: Array<Record<string, unknown>> = [];
+  const tag = (body: string, names: string) =>
+    new RegExp(`<(?:${names})\\b[^>]*>([\\s\\S]*?)<\\/(?:${names})>`, 'i').exec(
+      body
+    )?.[1];
+  for (const match of xml.matchAll(FEED_ENTRY_RE)) {
+    if (items.length >= MAX_FEED_ITEMS) break;
+    const body = match[2] ?? '';
+    const title = feedText(tag(body, 'title') ?? '');
+    // RSS: <link>url</link>. Atom: <link href="url" rel="alternate"/>.
+    const atomLinks = Array.from(
+      body.matchAll(/<link\b([^>]*)\/?>/gi),
+      m => m[1] ?? ''
+    );
+    const atomLink =
+      atomLinks.find(a => /\brel\s*=\s*["']alternate["']/i.test(a)) ??
+      atomLinks.find(a => !/\brel\s*=/i.test(a) && /\bhref\s*=/i.test(a));
+    const href = atomLink
+      ? /\bhref\s*=\s*["']([^"']+)["']/i.exec(atomLink)?.[1]
+      : undefined;
+    const url = feedText(href ?? tag(body, 'link') ?? tag(body, 'guid') ?? '');
+    if (!title && !url) continue;
+    const published = feedText(
+      tag(body, 'pubDate|published|updated|dc:date') ?? ''
+    );
+    const summary = feedText(
+      tag(body, 'description|summary|content:encoded|content') ?? ''
+    ).slice(0, MAX_FEED_SUMMARY);
+    const author = feedText(
+      tag(body, 'dc:creator') ??
+        tag(tag(body, 'author') ?? '', 'name') ??
+        tag(body, 'author') ??
+        ''
+    );
+    const categories = Array.from(
+      body.matchAll(/<category\b([^>]*?)(?:\/>|>([\s\S]*?)<\/category>)/gi),
+      m =>
+        feedText(
+          m[2] ?? /\bterm\s*=\s*["']([^"']+)["']/i.exec(m[1] ?? '')?.[1] ?? ''
+        )
+    ).filter(Boolean);
+    items.push({
+      ...(title ? { title } : {}),
+      ...(url ? { url } : {}),
+      ...(published ? { published } : {}),
+      ...(summary ? { summary } : {}),
+      ...(author ? { author } : {}),
+      ...(categories.length > 0 ? { categories: categories.slice(0, 8) } : {}),
+    });
+  }
+  return items;
 }
 
 const JSONLD_BLOCK_RE =
@@ -326,7 +556,7 @@ const JSONLD_BLOCK_RE =
 // schema.org content types worth returning as results (not WebSite / BreadcrumbList
 // / Organization / SearchAction chrome).
 const JSONLD_CONTENT_TYPE =
-  /(^|[^A-Za-z])(Product|Offer|AggregateOffer|LocalBusiness|Store|Restaurant|FoodEstablishment|Hotel|LodgingBusiness|Event|MusicEvent|SportsEvent|Recipe|JobPosting|Place|TouristAttraction|Service|Course|Apartment|RealEstateListing|Residence|House|MedicalBusiness|Physician|Dentist|Hospital|Book|Movie|TVSeries|CreativeWork|Vehicle|Car)([^A-Za-z]|$)/;
+  /(^|[^A-Za-z])(Product|Offer|AggregateOffer|LocalBusiness|Store|Restaurant|FoodEstablishment|Hotel|LodgingBusiness|Event|MusicEvent|SportsEvent|Recipe|JobPosting|Place|TouristAttraction|Service|Course|Apartment|RealEstateListing|Residence|House|MedicalBusiness|Physician|Dentist|Hospital|Book|Movie|TVSeries|CreativeWork|Vehicle|Car|Article|NewsArticle|BlogPosting|Report|ScholarlyArticle|VideoObject|PodcastEpisode)([^A-Za-z]|$)/;
 /** Most JSON-LD items collected from one page. */
 const JSONLD_MAX_ITEMS = 200;
 
@@ -348,8 +578,11 @@ function collectJsonLd(node: unknown, out: unknown[], depth: number): void {
   if (Array.isArray(obj['@graph']))
     collectJsonLd(obj['@graph'], out, depth + 1);
   // ItemList: each itemListElement is usually a ListItem wrapping the real item.
+  // A BreadcrumbList is the page's trail ("Home > Companies > Gmail"), not
+  // its content: unwrapping it made a status page read as three breadcrumbs
+  // and hid everything the page says.
   const ile = obj.itemListElement;
-  if (Array.isArray(ile)) {
+  if (Array.isArray(ile) && !/BreadcrumbList/.test(ldTypeString(obj))) {
     for (const el of ile) {
       if (el && typeof el === 'object' && 'item' in (el as object)) {
         const item = (el as Record<string, unknown>).item;
