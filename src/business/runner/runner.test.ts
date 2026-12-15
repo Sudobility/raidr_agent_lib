@@ -7,6 +7,7 @@ import {
   feedItems,
   pageLinkItems,
   pageOwnText,
+  embeddedListItems,
   jsonLdItems,
   isResolverTool,
   type AiTransport,
@@ -1180,6 +1181,12 @@ describe('pageOwnText', () => {
       pageOwnText('<html><body><main><p>Loading</p></main></body></html>')
     ).toBeUndefined();
     expect(pageOwnText('{"not":"a page"}')).toBeUndefined();
+    // Markup that holds the page's data, not words for a reader.
+    expect(
+      pageOwnText(
+        `<html><body><main>1 %{model}","other":"Displaying all %{count} %{model}"},"multiPage":"Displaying %{model} %{from} - %{to} of %{count} in total"</main></body></html>`
+      )
+    ).toBeUndefined();
   });
 
   it('parseCallBody leads with the page text when the page has too few links to be a list', () => {
@@ -1218,6 +1225,68 @@ describe('pageOwnText', () => {
     expect(parseCallBody({ ok: true, httpStatus: 200, text: listing })).toEqual(
       events
     );
+  });
+});
+
+describe('embeddedListItems', () => {
+  const props = {
+    navigation: [
+      { title: 'Benefits', url: 'https://www.usa.gov/benefits' },
+      { title: 'Travel', url: 'https://www.usa.gov/travel' },
+      { title: 'Voting', url: 'https://www.usa.gov/voting' },
+    ],
+    resultsData: {
+      results: [1, 2, 3, 4].map(n => ({
+        title: `<strong>Renew</strong> passport ${n} | USAGov`,
+        url: `https://www.usa.gov/renew-${n}`,
+        description: `How to <strong>renew</strong> option ${n} by mail or online.`,
+        thumbnail: { url: 'x.png' },
+      })),
+    },
+  };
+  const attr = JSON.stringify(props)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  const page = `<html><head><title>passport renewal - Search Results</title></head><body><div data-react-class="SearchResultsLayout" data-react-props="${attr}"></div></body></html>`;
+
+  it('reads the list a page carries for its own script, not its menu', () => {
+    const items = embeddedListItems(page);
+    expect(items).toHaveLength(4);
+    // Plain values only: markup dropped, nested objects left out.
+    expect(items[0]).toEqual({
+      title: 'Renew passport 1 | USAGov',
+      url: 'https://www.usa.gov/renew-1',
+      description: 'How to renew option 1 by mail or online.',
+    });
+  });
+
+  it('reads an application/json script the same way, and is empty without a list', () => {
+    const next = `<html><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { pageProps: props.resultsData } })}</script></body></html>`;
+    expect(embeddedListItems(next)).toHaveLength(4);
+    expect(
+      embeddedListItems('<html><body><p>Nothing here</p></body></html>')
+    ).toEqual([]);
+    expect(
+      embeddedListItems(
+        '<html><body><div data-react-props="not json at all, just a long enough attribute value to be tried"></div></body></html>'
+      )
+    ).toEqual([]);
+  });
+
+  it('parseCallBody falls back to it when the page has no links to read', () => {
+    const body = parseCallBody({
+      ok: true,
+      httpStatus: 200,
+      text: page,
+    }) as Array<Record<string, unknown>>;
+    expect(body.map(r => r.url)).toEqual([
+      'https://www.usa.gov/renew-1',
+      'https://www.usa.gov/renew-2',
+      'https://www.usa.gov/renew-3',
+      'https://www.usa.gov/renew-4',
+    ]);
   });
 });
 

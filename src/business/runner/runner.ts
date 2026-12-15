@@ -351,8 +351,94 @@ export function parseCallBody(result: ToolCallResult): unknown {
     const links = pageLinkItems(text);
     const own = pageOwnText(text);
     if (links.length > 0) return own ? [own, ...links] : links;
+    // No links to read: a page drawn in the browser from data it carries
+    // (USA.gov's search results sit in a `data-react-props` attribute).
+    const embedded = embeddedListItems(text);
+    if (embedded.length > 0) return own ? [own, ...embedded] : embedded;
     return own ? [own] : undefined;
   }
+}
+
+const EMBEDDED_ATTR_RE =
+  /\bdata-(?:react-props|page|props|state)\s*=\s*(?:"([^"]{50,})"|'([^']{50,})')/gi;
+const EMBEDDED_SCRIPT_RE =
+  /<script\b[^>]*\btype\s*=\s*["']application\/json["'][^>]*>([\s\S]*?)<\/script>/gi;
+const EMBEDDED_NAME_KEYS = ['title', 'name', 'headline', 'label'];
+const EMBEDDED_LINK_KEYS = ['url', 'href', 'link', 'permalink', 'path'];
+const MIN_EMBEDDED_ITEMS = 3;
+const MAX_EMBEDDED_ITEMS = 100;
+const MAX_EMBEDDED_VALUE = 400;
+
+/** One embedded entry cut to its own plain facts: markup dropped, long text cut. */
+function embeddedEntry(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (typeof value === 'string') {
+      const plain = feedText(value).slice(0, MAX_EMBEDDED_VALUE);
+      if (plain) out[key] = plain;
+    } else if (typeof value === 'number' || typeof value === 'boolean') {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+/**
+ * The entries of a list a page carries as data for its own script to draw:
+ * JSON in a `data-react-props` / `data-page` attribute or an
+ * `application/json` script (Next.js, Rails, Inertia). The list is the
+ * largest array of at least three objects that each have a name
+ * (`title`/`name`/`headline`) and a link (`url`/`href`/`link`) and average
+ * three or more plain values, which leaves out menus (a title and a link,
+ * nothing else). Entries come back with their plain values only, at most
+ * 100. Empty when the page carries no such list.
+ */
+export function embeddedListItems(
+  html: string
+): Array<Record<string, unknown>> {
+  const blobs: string[] = [];
+  for (const m of html.matchAll(EMBEDDED_ATTR_RE))
+    blobs.push(feedText(m[1] ?? m[2] ?? ''));
+  for (const m of html.matchAll(EMBEDDED_SCRIPT_RE)) blobs.push(m[1] ?? '');
+  let best: Array<Record<string, unknown>> = [];
+  let bestSize = 0;
+  const has = (o: Record<string, unknown>, keys: string[]) =>
+    keys.some(k => typeof o[k] === 'string' && (o[k] as string).length > 0);
+  const visit = (node: unknown, depth: number) => {
+    if (depth > 12 || !node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      const objects = node.filter(
+        (x): x is Record<string, unknown> =>
+          !!x && typeof x === 'object' && !Array.isArray(x)
+      );
+      if (
+        objects.length >= MIN_EMBEDDED_ITEMS &&
+        objects.every(
+          o => has(o, EMBEDDED_NAME_KEYS) && has(o, EMBEDDED_LINK_KEYS)
+        )
+      ) {
+        const entries = objects.map(embeddedEntry);
+        const values = entries.reduce((n, e) => n + Object.keys(e).length, 0);
+        const size = entries.reduce((n, e) => n + JSON.stringify(e).length, 0);
+        if (values / entries.length >= 3 && size > bestSize) {
+          best = entries;
+          bestSize = size;
+        }
+      }
+      for (const x of node) visit(x, depth + 1);
+      return;
+    }
+    for (const value of Object.values(node)) visit(value, depth + 1);
+  };
+  for (const blob of blobs) {
+    if (blob.length > MAX_UPSTREAM_BYTES) continue;
+    try {
+      visit(JSON.parse(blob), 0);
+    } catch {
+      /* not JSON: skip */
+    }
+  }
+  return best.slice(0, MAX_EMBEDDED_ITEMS);
 }
 
 /** At most this many JSON-LD items is a page about itself, not a listing. */
@@ -392,6 +478,10 @@ export function pageOwnText(html: string): Record<string, unknown> | undefined {
   const main = PAGE_MAIN_RE.exec(body)?.[2] ?? body;
   const pageText = feedText(main).slice(0, MAX_PAGE_TEXT);
   if (pageText.length < MIN_PAGE_TEXT) return undefined;
+  // Text that is serialized data, not prose: a page drawn by script whose
+  // markup holds its JSON (USA.gov search gave `1 %{model}","other":"..."`).
+  // It says nothing a reader could use.
+  if (/"\s*:\s*["{[]/.test(pageText)) return undefined;
   return {
     ...(pageTitle ? { pageTitle } : {}),
     ...(pageDescription ? { pageDescription } : {}),

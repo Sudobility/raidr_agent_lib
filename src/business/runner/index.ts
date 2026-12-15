@@ -18,6 +18,7 @@ export {
   feedItems,
   pageLinkItems,
   pageOwnText,
+  embeddedListItems,
   jsonLdItems,
   isResolverTool,
   loadSiteContext,
