@@ -865,7 +865,7 @@ describe('mergeForm', () => {
       ],
     ]);
     expect(merged).toEqual([
-      f({ label: 'Search', required: true }),
+      f({ label: 'Search', required: true, default: 'x' }),
       f({
         name: 'genre',
         type: 'multiselect',
@@ -875,6 +875,22 @@ describe('mergeForm', () => {
         ],
       }),
     ]);
+  });
+
+  it('keeps zero and false defaults and ignores a default for a different field type', () => {
+    const merged = mergeForm([
+      [
+        f({ name: 'quantity', type: 'number', default: 0 }),
+        f({ name: 'notify', type: 'boolean' }),
+        f({ name: 'start_date', type: 'date' }),
+      ],
+      [
+        f({ name: 'quantity', type: 'number', default: 4 }),
+        f({ name: 'notify', type: 'boolean', default: false }),
+        f({ name: 'start_date', type: 'text', default: 'tomorrow' }),
+      ],
+    ]);
+    expect(merged.map(field => field.default)).toEqual([0, false, undefined]);
   });
 
   it('does not mutate its input and caps the form', () => {

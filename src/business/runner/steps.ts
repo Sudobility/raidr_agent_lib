@@ -430,7 +430,8 @@ export const MAX_MERGED_FIELDS = 12;
 
 /**
  * One form from several sites' fields: deduped by name (the first site's
- * field wins, options are the union, required if any site requires it),
+ * field wins, with the first same-type default, the union of options, and
+ * required if any site requires it),
  * capped at {@link MAX_MERGED_FIELDS}.
  */
 export function mergeForm(fieldLists: FormField[][]): FormField[] {
@@ -450,6 +451,12 @@ export function mergeForm(fieldLists: FormField[][]): FormField[] {
         continue;
       }
       if (field.required) existing.required = true;
+      if (
+        existing.type === field.type &&
+        existing.default === undefined &&
+        field.default !== undefined
+      )
+        existing.default = field.default;
       if (existing.options && field.options) {
         for (const option of field.options) {
           if (!existing.options.some(o => o.value === option.value))
