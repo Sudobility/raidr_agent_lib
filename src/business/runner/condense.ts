@@ -56,22 +56,54 @@ function parseDate(value: unknown): number | null {
   return year >= MIN_YEAR && year <= MAX_YEAR ? at : null;
 }
 
-/** An item's date: a date-named key on it, or one level down (`event.start_at`). */
-export function itemDate(item: unknown, depth = 0): number | null {
+/** A day with no time of day ("2026-12-15"). */
+const DAY_ONLY_RE = /^\s*\d{4}-\d{2}-\d{2}\s*$/;
+const HOUR_MS = 60 * 60 * 1000;
+
+/** The time an item's date may stand for: an instant, or a whole day. */
+export interface DateSpan {
+  from: number;
+  to: number;
+}
+
+/**
+ * A day given without a time is that day wherever the event is, not
+ * midnight UTC: "2026-12-15" read as an instant is the afternoon of the
+ * 14th in San Francisco, and every one of tonight's events was dropped as
+ * being before tonight. Its span is the day in any time zone.
+ */
+function spanOf(value: unknown): DateSpan | null {
+  const at = parseDate(value);
+  if (at === null) return null;
+  return DAY_ONLY_RE.test(value as string)
+    ? { from: at - 14 * HOUR_MS, to: at + 36 * HOUR_MS }
+    : { from: at, to: at };
+}
+
+/** An item's date span: a date-named key on it, or one level down. */
+export function itemDateSpan(item: unknown, depth = 0): DateSpan | null {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
   const entries = Object.entries(item as Record<string, unknown>);
   for (const [key, value] of entries) {
     if (DATE_KEY.test(key)) {
-      const at = parseDate(value);
-      if (at !== null) return at;
+      const span = spanOf(value);
+      if (span !== null) return span;
     }
   }
   if (depth >= 1) return null;
   for (const [, value] of entries) {
-    const at = itemDate(value, depth + 1);
-    if (at !== null) return at;
+    const span = itemDateSpan(value, depth + 1);
+    if (span !== null) return span;
   }
   return null;
+}
+
+/** An item's date: a date-named key on it, or one level down (`event.start_at`). */
+export function itemDate(item: unknown): number | null {
+  const span = itemDateSpan(item);
+  if (span === null) return null;
+  // A whole day reads as its own midnight, as it is written.
+  return span.to === span.from ? span.from : span.from + 14 * HOUR_MS;
 }
 
 const isoDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -194,11 +226,11 @@ function condense(
         continue;
       }
       if (pass.window && item && typeof item === 'object') {
-        const at = itemDate(item);
-        if (at !== null) {
+        const span = itemDateSpan(item);
+        if (span !== null) {
           dated++;
-          latest = Math.max(latest, at);
-          if (at < pass.window.start || at > pass.window.end) {
+          latest = Math.max(latest, span.from);
+          if (span.to < pass.window.start || span.from > pass.window.end) {
             outside++;
             kept.push(null);
             continue;
@@ -359,16 +391,143 @@ function longestList(body: unknown): unknown[] | null {
   return best;
 }
 
+/** A text this long that is most of a page is an article, not a field. */
+const PROSE_MIN_CHARS = 1_000;
+
+/** The most excerpts a long text (an article) is read as. */
+export const MAX_PROSE_CHUNKS = 4;
+
+/** The longest string anywhere in the body, with the keys that lead to it. */
+function longestText(body: unknown): { path: string; text: string } | null {
+  let best: { path: string; text: string } | null = null;
+  const visit = (value: unknown, path: string, depth: number) => {
+    if (typeof value === 'string') {
+      if (!best || value.length > best.text.length)
+        best = { path, text: value };
+      return;
+    }
+    if (!value || typeof value !== 'object' || depth > 5) return;
+    for (const [key, v] of Object.entries(value))
+      visit(v, path ? `${path}.${key}` : key, depth + 1);
+  };
+  visit(body, '', 0);
+  return best;
+}
+
+/**
+ * A long text cut into pieces of at most `max` characters, each ending at a
+ * paragraph (or line, or sentence) where one falls in its last third.
+ */
+function proseChunks(text: string, max: number): string[] {
+  const chunks: string[] = [];
+  let from = 0;
+  while (from < text.length) {
+    let to = Math.min(text.length, from + max);
+    if (to < text.length) {
+      const floor = from + Math.floor((max * 2) / 3);
+      const line = text.lastIndexOf('\n', to);
+      const cut = line > floor ? line : text.lastIndexOf('. ', to) + 1;
+      if (cut > floor) to = cut;
+    }
+    chunks.push(text.slice(from, to).trim());
+    from = to;
+  }
+  return chunks.filter(Boolean);
+}
+
+/** Words too common to tell one part of an article from another. */
+const COMMON_WORDS = new Set(
+  'the and for with from that this what when where which how are was were will can you your not but have has had its their about into than then them they there here near best find list show get all any per one two'.split(
+    ' '
+  )
+);
+
+/** Scripts written without spaces between words. */
+const UNSPACED_RE =
+  /[\u0E00-\u0E7F\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/;
+
+/**
+ * What to look for in a long text, from the request's own words: each word
+ * of three letters or more, and for a script written without spaces each
+ * pair of neighbouring characters.
+ */
+export function relevanceTerms(
+  texts: ReadonlyArray<string | null | undefined>
+): string[] {
+  const terms = new Set<string>();
+  for (const text of texts) {
+    for (const word of (text ?? '').toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
+      if (UNSPACED_RE.test(word)) {
+        const chars = [...word];
+        for (let i = 0; i + 1 < chars.length; i++)
+          terms.add(`${chars[i]}${chars[i + 1]}`);
+      } else if (word.length >= 3 && !COMMON_WORDS.has(word)) {
+        terms.add(word);
+        // "tipping" also finds "tip" and "tips": the first letters of a
+        // longer word stand in for its other forms.
+        if (word.length > 5) terms.add(word.slice(0, word.length - 3));
+      }
+    }
+  }
+  return [...terms];
+}
+
+/**
+ * The `limit` pieces of a long text that say most about `terms`, in the
+ * text's own order. A term found in few pieces counts for more than one
+ * found in all of them (a guide to a city names the city everywhere).
+ * Without terms, or when none is found, the first pieces.
+ */
+function mostRelevant(
+  chunks: string[],
+  terms: readonly string[],
+  limit: number
+): Array<{ index: number; text: string }> {
+  const all = chunks.map((text, index) => ({ index, text }));
+  if (chunks.length <= limit) return all;
+  const lower = chunks.map(chunk => chunk.toLowerCase());
+  const counts = terms.map(term =>
+    lower.map(chunk => {
+      let n = 0;
+      let at = chunk.indexOf(term);
+      while (at >= 0 && n < 5) {
+        n++;
+        at = chunk.indexOf(term, at + term.length);
+      }
+      return n;
+    })
+  );
+  const scores = chunks.map((_, i) =>
+    counts.reduce((sum, perChunk) => {
+      const found = perChunk.filter(n => n > 0).length;
+      const rarity = Math.log(1 + chunks.length / Math.max(1, found));
+      return sum + (perChunk[i] ?? 0) * rarity;
+    }, 0)
+  );
+  if (!scores.some(score => score > 0)) return all.slice(0, limit);
+  return all
+    .slice()
+    .sort(
+      (a, b) =>
+        (scores[b.index] ?? 0) - (scores[a.index] ?? 0) || a.index - b.index
+    )
+    .slice(0, limit)
+    .sort((a, b) => a.index - b.index);
+}
+
 /**
  * The body as excerpts of at most `max` characters that together show every
  * item of its longest list (each excerpt a slice of it, other positions as
  * null, so paths stay valid), for extraction to see the whole page. A body
- * that fits is one excerpt; at most {@link MAX_CHUNKS}.
+ * that fits is one excerpt; at most {@link MAX_CHUNKS}. A body that is mostly
+ * one long text is cut into pieces and the {@link MAX_PROSE_CHUNKS} that say
+ * most about `terms` (the request's words) are kept.
  */
 export function condenseChunks(
   body: unknown,
   max: number,
-  window: DateWindow | null = null
+  window: DateWindow | null = null,
+  terms: readonly string[] = []
 ): string[] {
   const whole = render(
     body,
@@ -378,10 +537,31 @@ export function condenseChunks(
     undefined,
     max
   );
-  const list = longestList(body);
-  if (whole.length <= max || !list || list.length < 2) {
-    return [whole.length <= max ? whole : condenseBody(body, max, window)];
+  // An article: one plain text that is most of the page. Shown as a list
+  // item it is cut to its first line, and cut to one excerpt it answers
+  // nothing about the sections further down ("what to see" in a travel
+  // guide), so it is read whole and in order, in several excerpts if long.
+  const prose = longestText(body);
+  if (
+    prose &&
+    prose.text.length > PROSE_MIN_CHARS &&
+    !/<[a-z][^>]*>/i.test(prose.text.slice(0, 2_000)) &&
+    prose.text.length * 2 >= JSON.stringify(body).length
+  ) {
+    const label = `${prose.path || 'text'}: `;
+    // A country's travel guide is ten excerpts long and its tipping customs
+    // are in the sixth: the pieces that speak of the request are the ones
+    // read, not the first few.
+    const all = proseChunks(prose.text, max - label.length - 16);
+    return mostRelevant(all, terms, MAX_PROSE_CHUNKS).map(part =>
+      all.length > 1
+        ? `${label}(part ${part.index + 1} of ${all.length})\n${part.text}`
+        : `${label}${part.text}`
+    );
   }
+  if (whole.length <= max) return [whole];
+  const list = longestList(body);
+  if (!list || list.length < 2) return [condenseBody(body, max, window)];
   for (const maxString of STRING_STEPS) {
     const chunks: string[] = [];
     let from = 0;

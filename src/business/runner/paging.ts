@@ -14,7 +14,7 @@
  * past them ({@link pastWindow}).
  */
 import type { ApiManifestTool } from '@sudobility/raidr_types';
-import { type DateWindow, itemDate } from './condense';
+import { type DateWindow, itemDateSpan } from './condense';
 
 /** Most pages followed after one planned call. */
 export const MAX_AUTO_PAGES = 10;
@@ -161,7 +161,7 @@ export function withLargestPage(tool: ApiManifestTool, args: Json): Json {
 export function pastWindow(body: unknown, window: DateWindow | null): boolean {
   if (!window) return false;
   const dates = pageItems(body)
-    .map(item => itemDate(item))
+    .map(item => itemDateSpan(item)?.from ?? null)
     .filter((d): d is number => d !== null);
   return dates.length > 0 && dates.every(d => d > window.end);
 }

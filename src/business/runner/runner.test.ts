@@ -3,6 +3,8 @@ import type { ApiManifest, ApiManifestTool } from '@sudobility/raidr_types';
 import type { AgentStep, RunRequest } from '@sudobility/raidr_agent_types';
 import {
   isBotChallenge,
+  toolWireNames,
+  withWireNames,
   isContentlessTool,
   feedItems,
   pageLinkItems,
@@ -843,6 +845,50 @@ describe('runSites (v2: context, prepared tools, inputs, page URLs, best)', () =
     expect(outcome.results[0]!.pageUrl).toBe('');
   });
 
+  it('stops reading pages once a site has all the cards it may show', async () => {
+    let extracts = 0;
+    const model: AiTransport = {
+      async invoke(step) {
+        if (step === 'plan')
+          return extracts === 0
+            ? {
+                done: false,
+                calls: [{ tool: 'search_recipes', arguments: '{}' }],
+              }
+            : { done: true, calls: [] };
+        if (step === 'extract') {
+          const n = extracts++;
+          return {
+            items: Array.from({ length: 30 }, (_, i) => ({
+              title: `Recipe ${n}-${i}`,
+              summary: '',
+            })),
+          };
+        }
+        return { groups: [], bestId: '', reason: '' };
+      },
+    };
+    // A long list: far more excerpts than one round of extraction reads.
+    const list = Array.from({ length: 400 }, (_, i) => ({
+      id: i,
+      name: `Recipe ${i}`,
+      text: `${i} `.repeat(150),
+    }));
+    const { connector } = sites(() => ({
+      ok: true,
+      httpStatus: 200,
+      text: JSON.stringify(list),
+    }));
+    const outcome = await runSites(input, collector().writer, {
+      ai: model,
+      catalog,
+      connector,
+    });
+    // One round of three calls gives 90 cards; the site shows 60.
+    expect(extracts).toBe(3);
+    expect(outcome.results).toHaveLength(60);
+  });
+
   it('an `all` run merges duplicates and streams data-groups; other modes do not', async () => {
     const steps: string[] = [];
     let ids: string[] = [];
@@ -1333,5 +1379,67 @@ describe('rankTools: search and page tools', () => {
     expect(ranked.indexOf('search_events')).toBeLessThan(
       ranked.indexOf('search_destination_autocomplete')
     );
+  });
+});
+
+describe('wire names', () => {
+  const tools = [
+    { name: 'search_jobs', request: { query: { q: 'keyword', page: 'page' } } },
+    { name: 'list_all', request: { query: { limit: 'limit' } } },
+    { name: 'no_request' },
+  ];
+
+  it('lists only the inputs a request sends under another name', () => {
+    expect(toolWireNames(tools)).toEqual({ search_jobs: { q: 'keyword' } });
+  });
+
+  it('places an argument under its wire name and keeps the others', () => {
+    const renamed = toolWireNames(tools).search_jobs;
+    expect(withWireNames({ q: 'nurse', page: 2 }, renamed)).toEqual({
+      keyword: 'nurse',
+      page: 2,
+    });
+  });
+
+  it('keeps a value already given under the wire name', () => {
+    expect(
+      withWireNames({ q: 'nurse', keyword: 'doctor' }, { q: 'keyword' })
+    ).toEqual({ keyword: 'doctor' });
+  });
+
+  it('leaves the arguments of a tool that renames nothing alone', () => {
+    const args = { limit: 5 };
+    expect(withWireNames(args, toolWireNames(tools).list_all)).toBe(args);
+  });
+});
+
+describe('jsonLdItems: bare pointers', () => {
+  const page = (items: unknown[]) =>
+    `<script type="application/ld+json">${JSON.stringify({
+      '@context': 'https://schema.org',
+      '@type': 'ItemList',
+      itemListElement: items.map((item, i) => ({
+        '@type': 'ListItem',
+        position: i + 1,
+        item,
+      })),
+    })}</script>`;
+
+  it('leaves out entries that are only a type and a link', () => {
+    const html = page([
+      { '@type': 'WebPage', url: 'https://jobs.example/view?id=1' },
+      { '@type': 'WebPage', url: 'https://jobs.example/view?id=2' },
+    ]);
+    expect(jsonLdItems(html)).toEqual([]);
+  });
+
+  it('keeps entries that name what they are', () => {
+    const html = page([
+      { '@type': 'JobPosting', title: 'Nurse', url: 'https://jobs.example/1' },
+      { '@type': 'WebPage', url: 'https://jobs.example/view?id=2' },
+    ]);
+    expect(jsonLdItems(html)).toEqual([
+      { '@type': 'JobPosting', title: 'Nurse', url: 'https://jobs.example/1' },
+    ]);
   });
 });

@@ -5,6 +5,8 @@ import {
   dateWindow,
   htmlText,
   itemDate,
+  MAX_PROSE_CHUNKS,
+  relevanceTerms,
 } from './condense';
 
 const weekend = dateWindow({
@@ -35,6 +37,24 @@ describe('itemDate / dateWindow', () => {
 });
 
 describe('condenseBody', () => {
+  it('keeps a day given without a time when tonight is asked for', () => {
+    // Tonight in San Francisco. "2026-12-15" as an instant is midnight UTC,
+    // the afternoon of the 14th there: every event of the day was dropped.
+    const tonight = dateWindow({
+      start: '2026-12-15T18:00:00-08:00',
+      end: '2026-12-15T23:59:00-08:00',
+    })!;
+    const text = condenseBody(
+      page(['2026-12-13', '2026-12-15', '2026-12-18']),
+      10_000,
+      tonight
+    );
+    const body = JSON.parse(text.split('\n')[1]!);
+    expect(body.entries[0]).toBeNull();
+    expect(body.entries[1].event.start_at).toBe('2026-12-15');
+    expect(body.entries).toHaveLength(2);
+  });
+
   it('puts the cursor first, drops empty values and blanks other dates in place', () => {
     const text = condenseBody(
       page([
@@ -195,5 +215,44 @@ describe('server-rendered list inside an html field', () => {
 
   it('never exceeds the budget', () => {
     expect(condenseBody(body, 16_000).length).toBeLessThanOrEqual(16_000);
+  });
+
+  it('keeps the parts of a long article that speak of the request', () => {
+    const paragraph = (n: number) =>
+      n === 31
+        ? `Tipping. Tips are not expected in restaurants; ${'word '.repeat(110)}`
+        : `Section ${n}. ${'word '.repeat(120)}`;
+    const text = Array.from({ length: 40 }, (_, n) => paragraph(n)).join('\n');
+    const body = { query: { pages: [{ title: 'Thailand', extract: text }] } };
+    const terms = relevanceTerms(['How much to tip in Chiang Mai', 'tipping']);
+    const chunks = condenseChunks(body, 4_000, null, terms);
+    expect(chunks.length).toBeLessThanOrEqual(MAX_PROSE_CHUNKS);
+    expect(chunks.join(' ')).toContain('Tips are not expected');
+    // Without the request's words the article is read from the top.
+    expect(condenseChunks(body, 4_000).join(' ')).not.toContain(
+      'Tips are not expected'
+    );
+  });
+
+  it('takes pairs of characters from a script written without spaces', () => {
+    expect(relevanceTerms(['東京の観光'])).toEqual(
+      expect.arrayContaining(['東京', '観光'])
+    );
+    expect(relevanceTerms(['the best tipping'])).toEqual(['tipping', 'tipp']);
+  });
+
+  it('reads a long article text in several excerpts, cut at paragraphs', () => {
+    const paragraph = (n: number) => `Section ${n}. ${'word '.repeat(120)}`;
+    const text = Array.from({ length: 40 }, (_, n) => paragraph(n)).join('\n');
+    const body = { query: { pages: [{ title: 'Melbourne', extract: text }] } };
+    const chunks = condenseChunks(body, 4_000);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.length).toBeLessThanOrEqual(MAX_PROSE_CHUNKS);
+    for (const chunk of chunks) expect(chunk.length).toBeLessThanOrEqual(4_000);
+    expect(chunks[0]).toContain('part 1 of');
+    expect(chunks[0]).toContain('Section 0.');
+    // The second excerpt carries on where the first stopped, at a paragraph.
+    expect(chunks[1]?.split('\n')[1]).toMatch(/^Section \d+\./);
+    expect(chunks.join(' ')).toContain('Section 10.');
   });
 });

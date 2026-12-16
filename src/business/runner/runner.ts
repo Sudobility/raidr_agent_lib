@@ -45,7 +45,12 @@ import { extractSchema, MAX_EXTRACTED, planSchema } from './schemas';
 type ExtractedItem = ReturnType<typeof extractSchema.parse>['items'][number];
 import { randomId } from './ids';
 import { buildPageUrl, toolEndpoint } from './pageUrl';
-import { condenseBody, condenseChunks, dateWindow } from './condense';
+import {
+  condenseBody,
+  condenseChunks,
+  dateWindow,
+  relevanceTerms,
+} from './condense';
 import {
   MAX_AUTO_ITEMS,
   MAX_AUTO_PAGES,
@@ -70,6 +75,11 @@ export const EXTRACT_BATCH_CHARS = 32_000;
 const EXTRACT_CONCURRENCY = 3;
 /** Most results one site contributes to a run. */
 export const MAX_SITE_RESULTS = 60;
+/**
+ * Time a site's pages may take to be read into cards. Past it no further
+ * batch is started: the cards read so far are the site's answer.
+ */
+export const EXTRACT_BUDGET_MS = 90_000;
 /** Most characters of one response kept for the planner and the extractor. */
 export const EXCERPT_BYTES = 16_000;
 
@@ -126,7 +136,66 @@ export interface ToolSession {
 
 /** Opens a {@link ToolSession} for a site, with the user's token when it needs one. */
 export interface SiteConnector {
-  open(apiHost: string, token?: string): Promise<ToolSession>;
+  /**
+   * `wireNames` maps each tool's input names to the names its request sends
+   * them under (see {@link toolWireNames}). A connector that calls through a
+   * description naming inputs by their wire name (raidr's hosted UTCP manual)
+   * needs it to place an argument the plan named by its input name.
+   */
+  open(
+    apiHost: string,
+    token?: string,
+    wireNames?: ToolWireNames
+  ): Promise<ToolSession>;
+}
+
+/** Per tool: input name → the query or header name the request sends it as. */
+export type ToolWireNames = Record<string, Record<string, string>>;
+
+/**
+ * The inputs of each tool that travel under another name: a manifest tool
+ * whose `request.query` is `{ q: "keyword" }` takes `q` and sends `keyword`.
+ * Tools whose inputs all keep their name are left out.
+ */
+export function toolWireNames(
+  tools: Array<{
+    name: string;
+    request?: {
+      query?: Record<string, string>;
+      headers?: Record<string, string>;
+    };
+  }>
+): ToolWireNames {
+  const out: ToolWireNames = {};
+  for (const tool of tools) {
+    const renamed: Record<string, string> = {};
+    const maps = [tool.request?.query ?? {}, tool.request?.headers ?? {}];
+    for (const map of maps) {
+      for (const [field, wire] of Object.entries(map)) {
+        if (field !== wire) renamed[field] = wire;
+      }
+    }
+    if (Object.keys(renamed).length > 0) out[tool.name] = renamed;
+  }
+  return out;
+}
+
+/**
+ * `args` with each input placed under its wire name, unless the wire name is
+ * already given. Unchanged when the tool renames nothing.
+ */
+export function withWireNames(
+  args: Record<string, unknown>,
+  renamed: Record<string, string> | undefined
+): Record<string, unknown> {
+  if (!renamed) return args;
+  const out: Record<string, unknown> = { ...args };
+  for (const [field, wire] of Object.entries(renamed)) {
+    if (!(field in out)) continue;
+    if (!(wire in out)) out[wire] = out[field];
+    delete out[field];
+  }
+  return out;
 }
 
 /** One data part of a run's stream (`data-<key>` of {@link RaidrAgentDataParts}). */
@@ -709,8 +778,30 @@ export function jsonLdItems(html: string): unknown[] {
     collectJsonLd(parsed, out, 0);
     if (out.length >= JSONLD_MAX_ITEMS) break;
   }
-  return out.slice(0, JSONLD_MAX_ITEMS);
+  return out.filter(saysSomething).slice(0, JSONLD_MAX_ITEMS);
 }
+
+/**
+ * Whether a JSON-LD item carries anything besides its type, id, link and
+ * image. A results page may list its entries as bare pointers
+ * (`{ "@type": "WebPage", "url": "…/view?id=1" }`, as Talent.com does): twenty
+ * of those look like a result list and say nothing, while the page's own
+ * links carry the titles and descriptions.
+ */
+function saysSomething(item: unknown): boolean {
+  if (!item || typeof item !== 'object') return false;
+  return Object.keys(item).some(key => !JSONLD_POINTER_KEYS.has(key));
+}
+
+const JSONLD_POINTER_KEYS = new Set([
+  '@type',
+  '@id',
+  '@context',
+  'url',
+  'image',
+  'position',
+  'mainEntityOfPage',
+]);
 
 /**
  * Only an absolute http(s) URL without credentials survives; anything else
@@ -871,7 +962,11 @@ export async function runSite(
     // isResolverTool). Run at most once, before the first bare keyword search.
     const resolver = pickResolver(tools);
     let resolverRan = false;
-    session = await deps.connector.open(apiHost, site.token);
+    session = await deps.connector.open(
+      apiHost,
+      site.token,
+      toolWireNames(manifest.tools)
+    );
     const schemas = await graphqlSchemas(apiHost, tools, session);
     const window = dateWindow(input.intent.when);
     const withLocation =
@@ -1191,9 +1286,14 @@ export async function runSite(
     // Every page that came back, each as excerpts that together show all of
     // its items, extracted in parallel batches: a long list is read whole,
     // not just its first screen.
+    const terms = relevanceTerms([
+      input.request,
+      input.intent.query,
+      input.intent.what,
+    ]);
     const excerpts = responses.flatMap(r =>
       (r.body !== undefined
-        ? condenseChunks(r.body, EXCERPT_BYTES, window)
+        ? condenseChunks(r.body, EXCERPT_BYTES, window, terms)
         : [r.excerpt]
       ).map(excerpt => ({
         callId: r.ref,
@@ -1229,7 +1329,18 @@ export async function runSite(
       completeness: `Return every matching item in these excerpts (there may be more than 10; up to ${MAX_EXTRACTED}), not a selection.`,
     };
     const answers: ExtractedItem[] = [];
+    const extractStart = Date.now();
     for (let i = 0; i < batches.length; i += EXTRACT_CONCURRENCY) {
+      // Ten pages of a bookshop's search are dozens of excerpts, each a
+      // model call: reading them all took longer than a run lasts and the
+      // site showed nothing. A site shows at most MAX_SITE_RESULTS cards,
+      // so reading stops once that many are found, or when its time is up.
+      if (
+        new Set(answers.map(a => a.title.trim().toLowerCase())).size >=
+          MAX_SITE_RESULTS ||
+        (i > 0 && Date.now() - extractStart >= EXTRACT_BUDGET_MS)
+      )
+        break;
       const round = await Promise.all(
         batches.slice(i, i + EXTRACT_CONCURRENCY).map(async batch => {
           const extracted = extractSchema.safeParse(
