@@ -5,13 +5,13 @@
     "": {
       "name": "@sudobility/raidr_agent_lib",
       "dependencies": {
-        "@sudobility/raidr_types": "^0.1.34",
+        "@sudobility/raidr_types": "^0.1.35",
       },
       "devDependencies": {
         "@eslint/js": "~10.0.1",
-        "@sudobility/raidr_agent_client": "^0.0.39",
-        "@sudobility/raidr_agent_types": "^0.0.37",
-        "@sudobility/types": "^1.11.2",
+        "@sudobility/raidr_agent_client": "^0.0.40",
+        "@sudobility/raidr_agent_types": "^0.0.38",
+        "@sudobility/types": "^1.11.3",
         "@tanstack/react-query": "~5.104.5",
         "@testing-library/react": "~16.3.3",
         "@testing-library/react-hooks": "~8.0.1",
@@ -33,9 +33,9 @@
         "zustand": "~5.0.16",
       },
       "peerDependencies": {
-        "@sudobility/raidr_agent_client": "^0.0.39",
-        "@sudobility/raidr_agent_types": "^0.0.37",
-        "@sudobility/types": "^1.11.2",
+        "@sudobility/raidr_agent_client": "^0.0.40",
+        "@sudobility/raidr_agent_types": "^0.0.38",
+        "@sudobility/types": "^1.11.3",
         "@tanstack/react-query": ">=5.0.0",
         "react": ">=18.0.0",
         "zod": "^4.0.0",
@@ -182,13 +182,13 @@
 
     "@standard-schema/spec": ["@standard-schema/spec@1.1.0", "", {}, "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="],
 
-    "@sudobility/raidr_agent_client": ["@sudobility/raidr_agent_client@0.0.39", "https://npm.pkg.github.com/download/@sudobility/raidr_agent_client/0.0.39/d40bf81923a013d3919c7e5a211f6ad635ff6cab", { "peerDependencies": { "@sudobility/types": "^1.11.2", "@tanstack/react-query": ">=5.0.0", "react": ">=18.0.0" } }, "sha512-EraL+SEBytcRqMmqiA/PUO3rSro2QjmaxNpq3BNTrWouDD6IY4C8rHkfBf+ULJEefS1TdTO82qH1geGiVeu1Xw=="],
+    "@sudobility/raidr_agent_client": ["@sudobility/raidr_agent_client@0.0.40", "https://npm.pkg.github.com/download/@sudobility/raidr_agent_client/0.0.40/80ea6ab6203de566759d55f2e20fa4d32279fcc0", { "peerDependencies": { "@sudobility/types": "^1.11.3", "@tanstack/react-query": ">=5.0.0", "react": ">=18.0.0" } }, "sha512-mY/FBxKwLE3JHgrXmVxHUabr+7xyXGOi8uqciS/kY4z2IpB0CYpnZuDc/a/Z7AgtxDWg16DvRakBxxwBwzayDA=="],
 
-    "@sudobility/raidr_agent_types": ["@sudobility/raidr_agent_types@0.0.37", "https://npm.pkg.github.com/download/@sudobility/raidr_agent_types/0.0.37/f59f1905cf7f8c99efbbab8a0f797fe750357c0a", { "peerDependencies": { "@sudobility/raidr_types": "^0.1.34", "@sudobility/types": "^1.11.2" } }, "sha512-0ij2BN/6LSnPENbE0vZ8AKbXVLEAv9PzS85mycbRPAJaX/zOCHKGxHroUD+4e8zcFEcUU+smqd/5YOgqb2qRYQ=="],
+    "@sudobility/raidr_agent_types": ["@sudobility/raidr_agent_types@0.0.38", "https://npm.pkg.github.com/download/@sudobility/raidr_agent_types/0.0.38/8b92accf9cef9d9a31c4c8a80249eb9129765b45", { "peerDependencies": { "@sudobility/raidr_types": "^0.1.34", "@sudobility/types": "^1.11.3" } }, "sha512-SSB1fSmuAO6Q0Ll30bNCfR4Nh2tdlTQ/6eM+Dhhk+jC8i7/b5cY/fxzhd7ZX6kfdFIn9N5IpE1Th3LuHF3T9Ng=="],
 
-    "@sudobility/raidr_types": ["@sudobility/raidr_types@0.1.34", "https://npm.pkg.github.com/download/@sudobility/raidr_types/0.1.34/14a8ba70b4a15a16c22ea52fe1b035ba989e6310", { "peerDependencies": { "@sudobility/types": "^1.11.2", "zod": "^4.0.0" } }, "sha512-mej6QGWj5dApH4PuceMx+pOJbCqc4kYFek30D8DmtDSqcvSsPip8BdIKMz4zDLl3TII7HaTO9UTWJS7F8S4gSA=="],
+    "@sudobility/raidr_types": ["@sudobility/raidr_types@0.1.35", "https://npm.pkg.github.com/download/@sudobility/raidr_types/0.1.35/31eb31c41491d17e51332abc96b03ae4eac62dfa", { "peerDependencies": { "@sudobility/types": "^1.11.3", "zod": "^4.0.0" } }, "sha512-yHK9eipuqsP6fXkhGBNnAaV12o3zv2HyZast0wIWZyNAoosnL6iUSa4cKoBh23T7+Xu23aeaCRRcgd6ogFsbFA=="],
 
-    "@sudobility/types": ["@sudobility/types@1.11.2", "https://npm.pkg.github.com/download/@sudobility/types/1.11.2/d6d0b1809eaca31ef737646032cc431111b58a49", {}, "sha512-gg+bPtcOGNETDt9oNdjcn7R22EfFWmRxMOhj0ADwulBJ9tJ4NaMaXkrTtkWF+figSDZqmD9a9kodgOHseq8gsQ=="],
+    "@sudobility/types": ["@sudobility/types@1.11.3", "https://npm.pkg.github.com/download/@sudobility/types/1.11.3/b7f1501bb89ffdc505bf3114e8d65b55bf8bcee8", {}, "sha512-XswVTxAzl/44OKF45ZB6HN8gEDDsxSlHIjl0feed2JhKRrDtpToHApONa81D2g3s9y5rCyR8LVCjXI3HuBeGRQ=="],
 
     "@tanstack/query-core": ["@tanstack/query-core@5.104.5", "", {}, "sha512-Q94gI8Opd+CbdVNOdj8ZCyV8WqLYitrDq1t96Xc8WZT6lY0r5iRnJLXYDxMex7EEf2v+mXvn4FcjaBKSxXZQ9A=="],
 
